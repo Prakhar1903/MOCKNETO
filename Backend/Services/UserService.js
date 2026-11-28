@@ -162,6 +162,10 @@ exports.updateUser = async (userId, updateData) => {
         if ("autoPlayVoice" in settings) {
             updates["settings.autoPlayVoice"] = Boolean(settings.autoPlayVoice);
         }
+
+        if ("goal" in settings && settings.goal && typeof settings.goal === "object") {
+            updates["settings.goal"] = settings.goal;
+        }
     }
 
     if (Password) {

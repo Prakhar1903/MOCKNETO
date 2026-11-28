@@ -109,13 +109,38 @@ export const MOCK_TIMELINE = [
   }
 ];
 
-// ─── Explore Mode Data ──────────────────────────────────────────────────────
+// ─── Shared Company & Role Catalogs ─────────────────────────────────────────
 
-export const COMPANY_LIST = [
-  'Google', 'Amazon', 'Meta', 'Microsoft', 'Apple', 'Netflix',
-  'Stripe', 'Uber', 'Airbnb', 'Spotify', 'Salesforce', 'Adobe',
-  'Twitter', 'LinkedIn', 'Atlassian', 'Dropbox', 'Shopify', 'Square',
+export const COMPANY_CATEGORIES = [
+  {
+    id: 'big-tech',
+    label: 'Big Tech',
+    companies: ['Google', 'Amazon', 'Microsoft', 'Meta', 'Apple', 'Netflix', 'Nvidia', 'Adobe', 'Oracle'],
+  },
+  {
+    id: 'startups',
+    label: 'Product & Startups',
+    companies: ['Stripe', 'Uber', 'Airbnb', 'Spotify', 'Atlassian', 'Flipkart', 'Swiggy', 'Zomato', 'Razorpay', 'Paytm'],
+  },
+  {
+    id: 'campus-it',
+    label: 'Campus & Enterprise IT',
+    companies: ['TCS', 'Infosys', 'Wipro', 'Accenture', 'Cognizant', 'Capgemini', 'Salesforce', 'LinkedIn', 'Cisco'],
+  },
+  {
+    id: 'finance-consulting',
+    label: 'Finance & Consulting',
+    companies: ['Goldman Sachs', 'Morgan Stanley', 'JPMorgan Chase', 'Bloomberg', 'Deloitte', 'McKinsey'],
+  },
 ];
+
+export const CURATED_BANK_COMPANIES = [
+  'Google', 'Amazon', 'Microsoft', 'Meta', 'Apple', 'Netflix',
+  'Flipkart', 'Stripe', 'Uber', 'Adobe', 'TCS', 'Infosys',
+  'Wipro', 'Accenture', 'Goldman Sachs',
+];
+
+export const COMPANY_LIST = COMPANY_CATEGORIES.flatMap((c) => c.companies);
 
 export const ROLE_LIST = [
   'Software Engineer', 'Senior SWE', 'Frontend Engineer', 'Backend Engineer',
@@ -138,15 +163,10 @@ export const ONBOARDING_ROLES = [
   'Frontend Engineer', 'Backend Engineer', 'Full Stack Engineer',
   'ML Engineer', 'Data Scientist', 'DevOps Engineer',
   'Site Reliability Engineer', 'Product Manager', 'Engineering Manager',
-  'Tech Lead', 'Principal Engineer',
+  'Business Analyst', 'Marketing Manager', 'Financial Analyst', 'HR Generalist',
 ];
 
-export const ONBOARDING_COMPANIES = [
-  'Google', 'Amazon', 'Meta', 'Microsoft', 'Apple', 'Netflix',
-  'Stripe', 'Uber', 'Airbnb', 'Spotify', 'Salesforce', 'Adobe',
-  'Twitter / X', 'LinkedIn', 'Atlassian', 'Dropbox', 'Shopify',
-  'Goldman Sachs', 'Morgan Stanley', 'Bloomberg', 'Palantir', 'Snap',
-];
+export const ONBOARDING_COMPANIES = COMPANY_LIST;
 
 export const EXPLORE_CARDS = [
   { id: 'dsa-arrays', topic: 'Arrays & Hashing', category: 'DSA', difficulty: 'Easy', duration: '15', format: 'Chat', isNew: false, isTrending: true },

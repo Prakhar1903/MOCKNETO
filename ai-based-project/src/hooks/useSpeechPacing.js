@@ -77,8 +77,12 @@ export const useSpeechPacing = (persona = "friendly") => {
 
         fullTranscriptRef.current += " " + finalChunk;
       }
-      
-      setMetrics(prev => ({ ...prev, interimTranscript: interimChunk }));
+
+      setMetrics((prev) => ({
+        ...prev,
+        transcript: fullTranscriptRef.current.trim(),
+        interimTranscript: interimChunk,
+      }));
     };
 
     recognition.onend = () => {
@@ -140,10 +144,46 @@ export const useSpeechPacing = (persona = "friendly") => {
     try { recognitionRef.current.start(); } catch {}
   }, []);
 
-  const stopListening = useCallback(() => {
+  const pauseListening = useCallback(() => {
     isListeningRef.current = false;
-    recognitionRef.current?.stop();
+    try { recognitionRef.current?.stop(); } catch {}
   }, []);
 
-  return { ...metrics, startListening, stopListening };
+  const resumeListening = useCallback(() => {
+    if (!recognitionRef.current) return;
+    isListeningRef.current = true;
+    lastSpeechTimeRef.current = Date.now();
+    try { recognitionRef.current.start(); } catch {}
+  }, []);
+
+  const resetTranscript = useCallback(() => {
+    fillerCountRef.current = 0;
+    fullTranscriptRef.current = "";
+    wordTimestampsRef.current = [];
+    lastSpeechTimeRef.current = Date.now();
+    setMetrics((prev) => ({
+      ...prev,
+      fillerCount: 0,
+      fillerWarning: false,
+      wpm: 0,
+      wpmStatus: "good",
+      silenceSeconds: 0,
+      transcript: "",
+      interimTranscript: "",
+    }));
+  }, []);
+
+  const stopListening = useCallback(() => {
+    isListeningRef.current = false;
+    try { recognitionRef.current?.stop(); } catch {}
+  }, []);
+
+  return {
+    ...metrics,
+    startListening,
+    pauseListening,
+    resumeListening,
+    resetTranscript,
+    stopListening,
+  };
 };

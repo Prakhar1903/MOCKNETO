@@ -53,6 +53,10 @@ const UserSchema = new mongoose.Schema(
         type: Boolean,
         default: true,
       },
+      goal: {
+        type: mongoose.Schema.Types.Mixed,
+        default: null,
+      },
     },
 
     // --- New Features Data ---

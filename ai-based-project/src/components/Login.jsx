@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
 // eslint-disable-next-line no-unused-vars
 import { motion, AnimatePresence } from 'framer-motion';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { signIn, signInWithGoogle, signUp } from '../auth';
 import { GoogleLogin } from '@react-oauth/google';
-import SideImage from '../assets/6073424 copy.jpg';
 import { useTheme } from '../context/ThemeContext.jsx';
 
 const Login = () => {
@@ -15,14 +14,21 @@ const Login = () => {
     password: '',
     confirmPassword: ''
   });
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [backendWarmup, setBackendWarmup] = useState('idle'); // idle | warming | ready | failed
-  const [sessionUser, setSessionUser] = useState(null);
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { setTheme } = useTheme();
+
+  const rawNext = searchParams.get('next');
+  const safeNext =
+    rawNext && rawNext.startsWith('/') && !rawNext.startsWith('//') && !rawNext.startsWith('/login')
+      ? rawNext
+      : '/dashboard';
 
   useEffect(() => {
     let cancelled = false;
@@ -81,21 +87,39 @@ const Login = () => {
   };
   */
 
-  const handleBack = () => {
-    try {
-      if (window.history.length > 1) navigate(-1);
-      else navigate('/');
-    } catch {
-      navigate('/');
-    }
-  };
-
   const handleChange = (e) => {
     const { name, value } = e.target;
     setFormData(prev => ({
       ...prev,
       [name]: value
     }));
+  };
+
+  const finishAuthNavigation = (response, isNewSignup = false) => {
+    const userObj = response?.user || null;
+    if (userObj) {
+      localStorage.setItem('user', JSON.stringify(userObj));
+    }
+    const serverGoal = userObj?.settings?.goal;
+    if (serverGoal && typeof serverGoal === 'object') {
+      localStorage.setItem('mockneto_goal', JSON.stringify(serverGoal));
+    } else {
+      localStorage.removeItem('mockneto_goal');
+    }
+
+    window.dispatchEvent(new Event('user-updated'));
+
+    const persistedTheme = userObj?.settings?.theme;
+    if (persistedTheme && ['light', 'dark', 'system'].includes(persistedTheme)) {
+      setTheme(persistedTheme);
+    }
+
+    const onboardingDone = serverGoal?.onboardingComplete === true;
+    if (isNewSignup || !onboardingDone) {
+      navigate('/onboarding', { state: { next: safeNext }, replace: true });
+    } else {
+      navigate(safeNext, { replace: true });
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -106,40 +130,23 @@ const Login = () => {
 
     try {
       if (activeTab === 'login') {
-        // Login logic
         const response = await signIn({
           email: formData.email,
           password: formData.password
         });
-        localStorage.setItem('user', JSON.stringify(response.user));
-        window.dispatchEvent(new Event('user-updated'));
-
-        // Apply user's persisted theme if available; otherwise keep current preference
-        const persistedTheme = response?.user?.settings?.theme;
-        if (persistedTheme && ['light', 'dark', 'system'].includes(persistedTheme)) {
-          setTheme(persistedTheme);
-        }
-        navigate('/dashboard');
+        finishAuthNavigation(response, false);
       } else {
-        // Signup logic
         if (formData.password !== formData.confirmPassword) {
           throw new Error("Passwords don't match");
         }
 
         const { name, email, password } = formData;
         const response = await signUp({
-          name: name,
-          email: email,
-          password: password
+          name,
+          email,
+          password
         });
-        localStorage.setItem('user', JSON.stringify(response.user));
-        window.dispatchEvent(new Event('user-updated'));
-
-        const persistedTheme = response?.user?.settings?.theme;
-        if (persistedTheme && ['light', 'dark', 'system'].includes(persistedTheme)) {
-          setTheme(persistedTheme);
-        }
-        navigate('/dashboard');
+        finishAuthNavigation(response, true);
       }
     } catch (err) {
       const message = err?.message || 'An error occurred. Please try again.';
@@ -166,16 +173,6 @@ const Login = () => {
     );
   };
 
-  const finishLogin = (response) => {
-    window.dispatchEvent(new Event('user-updated'));
-
-    const persistedTheme = response?.user?.settings?.theme;
-    if (persistedTheme && ['light', 'dark', 'system'].includes(persistedTheme)) {
-      setTheme(persistedTheme);
-    }
-    navigate('/dashboard');
-  };
-
   const handleGoogleSuccess = async (credentialResponse) => {
     setError('');
     setInfo('');
@@ -184,7 +181,7 @@ const Login = () => {
       const idToken = credentialResponse?.credential;
       if (!idToken) throw new Error('Google credential missing');
       const response = await signInWithGoogle(idToken);
-      finishLogin(response);
+      finishAuthNavigation(response, false);
     } catch (err) {
       setError(err?.message || 'Google login failed');
     } finally {
@@ -253,13 +250,15 @@ const Login = () => {
 
           <div className="grid grid-cols-2 gap-4 mt-8">
             {[
-              { label: 'AI Simulations', icon: '🤖' },
-              { label: 'Deep Feedback', icon: '📊' },
-              { label: 'Voice Mode', icon: '🎙️' },
-              { label: 'Video Analysis', icon: '🎥' },
+              { label: 'AI Simulations', icon: 'psychology' },
+              { label: 'Deep Feedback', icon: 'analytics' },
+              { label: 'Voice Mode', icon: 'keyboard_voice' },
+              { label: 'Video Analysis', icon: 'videocam' },
             ].map((feature) => (
               <div key={feature.label} className="glass p-4 rounded-2xl flex items-center gap-3">
-                <span className="text-2xl">{feature.icon}</span>
+                <span aria-hidden="true" className="material-symbols-outlined text-2xl text-primary">
+                  {feature.icon}
+                </span>
                 <span className="font-semibold text-sm">{feature.label}</span>
               </div>
             ))}
@@ -279,12 +278,18 @@ const Login = () => {
               <p className="text-foreground/60 mt-2">Elevate your career today.</p>
             </div>
 
-
+            {backendWarmup === 'failed' && (
+              <div role="status" className="mb-4 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs font-medium flex items-center gap-2">
+                <span aria-hidden="true" className="material-symbols-outlined text-sm">cloud_off</span>
+                Server connection delayed — retrying on submit.
+              </div>
+            )}
 
             {/* Form Toggle */}
             <div className="flex bg-secondary rounded-2xl p-1 mb-8">
               {['login', 'signup'].map((tab) => (
                 <button
+                  type="button"
                   key={tab}
                   onClick={() => setActiveTab(tab)}
                   className={`flex-1 py-3 rounded-xl text-sm font-bold transition-all duration-300 ${activeTab === tab
@@ -349,20 +354,33 @@ const Login = () => {
 
                   <div className="space-y-2">
                     <div className="flex justify-between items-center ml-1">
-                      <label className="text-sm font-bold">Password</label>
+                      <label htmlFor="login-password" className="text-sm font-bold">Password</label>
                       {activeTab === 'login' && (
                         <Link to="/forgot-password" className="text-xs font-bold text-primary hover:underline">Forgot?</Link>
                       )}
                     </div>
-                    <input
-                      type="password"
-                      name="password"
-                      value={formData.password}
-                      onChange={handleChange}
-                      placeholder="••••••••"
-                      required
-                      className="w-full px-5 py-3.5 rounded-2xl bg-secondary border-none ring-1 ring-border focus:ring-2 focus:ring-primary transition-all outline-none"
-                    />
+                    <div className="relative">
+                      <input
+                        id="login-password"
+                        type={showPassword ? 'text' : 'password'}
+                        name="password"
+                        value={formData.password}
+                        onChange={handleChange}
+                        placeholder="••••••••"
+                        required
+                        className="w-full px-5 py-3.5 pr-12 rounded-2xl bg-secondary border-none ring-1 ring-border focus:ring-2 focus:ring-primary transition-all outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((p) => !p)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-foreground/45 hover:text-foreground transition-colors rounded-lg focus-visible:outline-2 focus-visible:outline-primary"
+                      >
+                        <span aria-hidden="true" className="material-symbols-outlined text-[18px] block">
+                          {showPassword ? 'visibility_off' : 'visibility'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
 
                   {activeTab === 'signup' && (

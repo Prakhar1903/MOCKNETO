@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import Editor from '@monaco-editor/react';
 import html2canvas from 'html2canvas';
 import PeerComparisonCard from "../components/PeerComparisonCard";
+import { useSavedResume } from "../hooks/useSavedResume";
 
 /* ─── Celebration Confetti ────────────────────────────────────── */
 const CelebrationConfetti = () => {
@@ -320,6 +321,9 @@ const ChatInterview = () => {
     track: routeConfig.track || "tech",
     mbaSpecialization: routeConfig.mbaSpecialization || "marketing",
   });
+  const { hasResume, useResumeQuestions, setUseResumeQuestions } = useSavedResume(
+    routeConfig.useResumeQuestions
+  );
   const persona = PERSONAS[routeConfig.personaIdx ?? 0];
 
   /* ── Core State ─────────────────────────────────────────────── */
@@ -343,6 +347,7 @@ const ChatInterview = () => {
   const [expandedQuestions, setExpandedQuestions] = useState({});
   const [expandedScorecardQuestions, setExpandedScorecardQuestions] = useState({});
   const [showFinishConfirm, setShowFinishConfirm] = useState(false);
+  const [showExitModal, setShowExitModal] = useState(false);
   const [savedSessionId, setSavedSessionId] = useState(null);
   const [startedAt] = useState(() => new Date());
 
@@ -500,7 +505,7 @@ const ChatInterview = () => {
           focusArea: interviewDetails.focusArea,
           track: interviewDetails.track,
           mbaSpecialization: interviewDetails.mbaSpecialization,
-          useResumeQuestions: routeConfig.useResumeQuestions || false,
+          useResumeQuestions: Boolean(useResumeQuestions),
           ...(useBank ? {} : { count: 5 }),
         }),
         credentials: "include",
@@ -881,9 +886,32 @@ const ChatInterview = () => {
           <p className="text-[10px] font-black uppercase tracking-[0.3em] text-violet-400 mb-2">Interview Starting</p>
           <h1 className="text-3xl font-extrabold tracking-tight mb-1">{persona.name}</h1>
           <p className="text-white/50 text-sm mb-2">{persona.title}</p>
-          <p className="text-white/30 text-xs mb-8">
+          <p className={`text-white/30 text-xs ${hasResume ? "mb-4" : "mb-8"}`}>
             {interviewDetails.company ? `${interviewDetails.company} · ` : ""}{interviewDetails.jobRole} · {interviewDetails.level} level
           </p>
+
+          {hasResume && (
+            <button
+              type="button"
+              onClick={() => setUseResumeQuestions((prev) => !prev)}
+              aria-pressed={useResumeQuestions}
+              className={`w-full mb-6 px-4 py-2.5 rounded-2xl border text-xs font-bold flex items-center justify-between transition-all ${
+                useResumeQuestions
+                  ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                  : "bg-white/5 border-white/10 text-white/60 hover:text-white"
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <span aria-hidden="true" className="material-symbols-outlined text-base">
+                  description
+                </span>
+                Resume Questions (CV Linked)
+              </span>
+              <span className="text-[10px] uppercase tracking-wider font-black">
+                {useResumeQuestions ? "On" : "Off"}
+              </span>
+            </button>
+          )}
 
           <motion.button
             onClick={generateQuestions}
@@ -1259,7 +1287,7 @@ const ChatInterview = () => {
           
           <motion.button
             whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}
-            onClick={() => navigate("/")}
+            onClick={() => navigate("/dashboard")}
             className="px-8 py-4 rounded-2xl bg-white/5 border border-white/5 font-bold text-white/60 hover:text-white/90 hover:bg-white/10 transition-all flex items-center gap-2 justify-center"
           >
             <span className="material-symbols-outlined text-[18px]">dashboard</span> Back to Dashboard
@@ -1311,6 +1339,14 @@ const ChatInterview = () => {
             {formatTime(timeLeft)}
           </div>
           <div className="text-xs text-white/30 font-medium">Q{currentQuestionIndex + 1}/{questions.length}</div>
+          <button
+            onClick={() => setShowExitModal(true)}
+            className="px-2.5 py-1 rounded-lg text-xs font-bold text-white/40 hover:text-red-400 hover:bg-red-500/10 border border-white/5 transition-all flex items-center gap-1"
+            title="Leave interview"
+          >
+            <span className="material-symbols-outlined text-[16px]">logout</span>
+            <span className="hidden sm:inline">Leave</span>
+          </button>
         </div>
       </div>
 
@@ -1841,6 +1877,35 @@ const ChatInterview = () => {
                 className="px-5 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-emerald-600 to-emerald-500 text-white hover:opacity-90 transition-all flex-1 shadow-lg shadow-emerald-600/10"
               >
                 End Interview
+              </button>
+            </div>
+          </motion.div>
+        </div>
+      )}
+      {/* Leave Interview Confirmation Modal */}
+      {showExitModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md">
+          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }}
+            className="w-full max-w-md bg-zinc-950 border border-white/10 p-8 rounded-3xl text-center shadow-2xl relative">
+            <div className="absolute top-0 left-1/2 -translate-x-1/2 -translate-y-1/2 w-12 h-12 rounded-2xl bg-red-500/10 border border-red-500/30 flex items-center justify-center text-red-400 text-2xl shadow-lg">
+              🚪
+            </div>
+            <h2 className="text-xl font-bold text-white mt-4 mb-2">Leave Interview?</h2>
+            <p className="text-sm text-white/50 mb-6 leading-relaxed">
+              Are you sure you want to exit? Your progress will be lost and this session will not be saved.
+            </p>
+            <div className="flex gap-4 justify-center">
+              <button 
+                onClick={() => setShowExitModal(false)}
+                className="px-5 py-2.5 rounded-xl text-xs font-bold bg-white/5 hover:bg-white/10 border border-white/10 text-white/80 transition-all flex-1"
+              >
+                Keep Going
+              </button>
+              <button 
+                onClick={() => navigate("/dashboard")}
+                className="px-5 py-2.5 rounded-xl text-xs font-bold bg-red-500/20 border border-red-500/30 text-red-300 hover:bg-red-500/30 transition-all flex-1"
+              >
+                Yes, Leave
               </button>
             </div>
           </motion.div>

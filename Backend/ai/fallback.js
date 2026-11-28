@@ -1,6 +1,10 @@
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 
 const { analyzeAnswerQuality } = require("./answerQuality");
+const {
+  extractResumeSignals,
+  generateResumeFallbackQuestions,
+} = require("./resumeQuestions");
 
 const generateFallbackQuestions = ({
   jobRole,
@@ -245,74 +249,93 @@ const evaluateSingleAnswerFallback = ({ question, answer }) => {
 };
 
 const evaluateSessionFeedbackFallback = ({ qa }) => {
-  const answered = qa.filter(p => String(p?.answer || "").trim().length > 0);
-  const total = qa.length;
-  
-  // Calculate average score using evaluateSingleAnswerFallback for each Q&A
-  const singleResults = qa.map(p => evaluateSingleAnswerFallback({ question: p.question, answer: p.answer }));
-  const avgScore = singleResults.length > 0 
-    ? Math.round(singleResults.reduce((sum, r) => sum + r.score, 0) / singleResults.length)
-    : 0;
+  const safeQa = Array.isArray(qa) ? qa : [];
+  const total = safeQa.length;
+  const answeredPairs = safeQa.filter((p) => String(p?.answer || "").trim().length > 0);
+  const unansweredCount = Math.max(0, total - answeredPairs.length);
 
-  // Group by verdict
-  const strongCount = singleResults.filter(r => r.verdict === "Strong").length;
-  const okayCount = singleResults.filter(r => r.verdict === "Okay").length;
-  const weakCount = singleResults.filter(r => r.verdict === "Weak").length;
+  // Evaluate each question individually; keep unanswered distinct from Weak answers
+  const singleResults = safeQa.map((p) =>
+    evaluateSingleAnswerFallback({ question: p.question, answer: p.answer })
+  );
+  const answeredResults = answeredPairs.map((p) =>
+    evaluateSingleAnswerFallback({ question: p.question, answer: p.answer })
+  );
+
+  const avgScore =
+    singleResults.length > 0
+      ? Math.round(singleResults.reduce((sum, r) => sum + r.score, 0) / singleResults.length)
+      : 0;
+
+  const strongCount = answeredResults.filter((r) => r.verdict === "Strong").length;
+  const okayCount = answeredResults.filter((r) => r.verdict === "Okay").length;
+  const weakCount = answeredResults.filter((r) => r.verdict === "Weak").length;
 
   const strengths = [];
   const improvements = [];
   const tips = [];
   const steps = [];
 
-  // Dynamically generate strengths/improvements based on stats
   if (strongCount > 0) {
-    strengths.push(`Demonstrated solid competency in ${strongCount} of the questions with clear, well-explained responses.`);
+    strengths.push(
+      `Demonstrated solid competency on ${strongCount} question${strongCount === 1 ? "" : "s"} with clear, detailed explanations.`
+    );
   }
   if (okayCount > 0) {
-    strengths.push(`Attempted and provided structured thoughts for ${okayCount} mid-level questions.`);
+    strengths.push(
+      `Provided structured foundational thoughts on ${okayCount} question${okayCount === 1 ? "" : "s"}.`
+    );
   }
-  if (answered.length > 0 && answered.length < total) {
-    improvements.push(`Complete all questions in the session (you answered ${answered.length} out of ${total}).`);
+  if (answeredPairs.length > 0 && answeredPairs.length < total) {
+    improvements.push(
+      `Complete all questions in the session (${answeredPairs.length} of ${total} answered; ${unansweredCount} unanswered).`
+    );
   }
   if (weakCount > 0) {
-    improvements.push(`Review the core concepts for questions flagged as Weak (e.g. focus on key terms and clear, detailed definitions).`);
-    tips.push("Avoid very brief answers; target at least 2-3 sentences per explanation.");
-  } else {
-    strengths.push("No answers were flagged as Weak, showing consistent foundational knowledge.");
-    tips.push("To take it to the next level, focus on adding industry metrics or quantitative results to your answers.");
+    improvements.push(
+      `Expand ${weakCount} brief answer${weakCount === 1 ? "" : "s"} flagged for depth by adding key terminology and concrete examples.`
+    );
+    tips.push("Target 3–5 structured sentences per response instead of quick one-liners.");
+  } else if (answeredPairs.length > 0) {
+    strengths.push("Answered questions maintained clear foundational detail.");
+    tips.push("Add measurable outcomes or metrics to move answers from solid to standout.");
   }
 
-  // Fallbacks if lists are empty
-  if (strengths.length === 0) strengths.push("Attempted to address the interview questions.");
-  if (improvements.length === 0) improvements.push("Keep practicing with more challenging, diverse question banks.");
-  if (tips.length === 0) tips.push("Structure answers using STAR (Situation, Task, Action, Result) for behavioral questions.");
-  
-  steps.push("Practice 2 mock sessions on this topic daily.");
-  steps.push("Review the recommended study resources for any weak concepts.");
+  if (strengths.length === 0) strengths.push("Completed session setup and engaged with the interview prompt.");
+  if (improvements.length === 0) improvements.push("Challenge yourself with follow-up edge cases and trade-offs.");
+  if (tips.length === 0) tips.push("Use STAR (Situation, Task, Action, Result) to structure behavioral examples.");
 
-  // Build the session report
+  steps.push("Review any unanswered or weak questions below and practice aloud for 60 seconds each.");
+  steps.push("Use the Framework Guide during your next simulation to cover context, action, and impact.");
+
   let feedback = `Score: ${avgScore}/10\n\n`;
   feedback += `### Session Performance Summary\n`;
-  feedback += `Out of ${total} questions, you answered ${answered.length}.\n`;
-  feedback += `- **Strong**: ${strongCount}\n- **Okay**: ${okayCount}\n- **Weak**: ${weakCount}\n\n`;
-  
+  feedback += `Out of ${total} question${total === 1 ? "" : "s"}, you answered ${answeredPairs.length}.\n`;
+  feedback += `- **Strong**: ${strongCount}\n- **Okay**: ${okayCount}\n- **Weak**: ${weakCount}`;
+  if (unansweredCount > 0) {
+    feedback += `\n- **Unanswered**: ${unansweredCount}`;
+  }
+  feedback += `\n\n`;
+
   feedback += `### Strengths\n`;
-  feedback += strengths.map(s => `- ${s}`).join("\n") + "\n\n";
-  
+  feedback += strengths.map((s) => `- ${s}`).join("\n") + "\n\n";
+
   feedback += `### Areas to Improve\n`;
-  feedback += improvements.map(i => `- ${i}`).join("\n") + "\n\n";
-  
+  feedback += improvements.map((i) => `- ${i}`).join("\n") + "\n\n";
+
   feedback += `### Communication Tips\n`;
-  feedback += tips.map(t => `- ${t}`).join("\n") + "\n\n";
-  
+  feedback += tips.map((t) => `- ${t}`).join("\n") + "\n\n";
+
   feedback += `### Recommended Next Steps\n`;
-  feedback += steps.map(s => `- ${s}`).join("\n");
+  feedback += steps.map((s) => `- ${s}`).join("\n");
 
   return { score: avgScore, feedback };
 };
 
 module.exports = {
   generateFallbackQuestions,
+  extractResumeSignals,
+  generateResumeFallbackQuestions,
   evaluateFallback,
   evaluateSingleAnswerFallback,
   evaluateSessionFeedbackFallback,

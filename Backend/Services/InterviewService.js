@@ -12,6 +12,7 @@ const {
     evaluateSingleAnswerFallback,
     evaluateSessionFeedbackFallback,
 } = require("../ai/fallback");
+const { generateResumeFallbackQuestions } = require("../ai/resumeQuestions");
 const { getQuestionBank } = require("../ai/questionBank");
 const {
     getMbaQuestionBank,
@@ -243,13 +244,109 @@ const buildSampleAnswer = ({
     return "I would answer by defining the concept, explaining how it works in simple terms, and then giving a small example. Finally, I’d mention one edge case or trade-off.".trim();
 };
 
-// Core Business Logic: Generate Questions
-exports.getQuestions = async (body) => {
-    const { company = "", jobRole, level, focusArea, count, track, mbaSpecialization } = body;
+const getQuestionKey = (item) =>
+    String(item?.question || item?.q || item || "").trim().toLowerCase();
+
+const shuffleInPlace = (arr) => {
+    for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+};
+
+const pickUniqueQuestions = (pool, maxCount, used = new Set()) => {
+    const out = [];
+    for (const item of pool) {
+        if (out.length >= maxCount) break;
+        const key = getQuestionKey(item);
+        if (!key || used.has(key)) continue;
+        used.add(key);
+        out.push(item);
+    }
+    return out;
+};
+
+const interleaveUniqueQuestions = (primaryList, secondaryList, maxCount) => {
+    const out = [];
+    const seen = new Set();
+    const pushIfNew = (item) => {
+        if (out.length >= maxCount) return;
+        const key = getQuestionKey(item);
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        out.push(item);
+    };
+
+    const maxLen = Math.max(primaryList.length, secondaryList.length);
+    for (let i = 0; i < maxLen && out.length < maxCount; i++) {
+        if (i < primaryList.length) pushIfNew(primaryList[i]);
+        if (i < secondaryList.length) pushIfNew(secondaryList[i]);
+    }
+    return out;
+};
+
+const selectTopicBankQuestions = (jobRole, safeCount) => {
+    const qBank = questionService.QUESTIONS;
+    const roleLower = String(jobRole || "").toLowerCase();
+
+    const matchedCategories = [];
+    if (roleLower.includes("react") || roleLower.includes("frontend") || roleLower.includes("web") || roleLower.includes("html") || roleLower.includes("css")) {
+        matchedCategories.push("react", "javascript", "html", "css");
+    }
+    if (roleLower.includes("node") || roleLower.includes("express") || roleLower.includes("backend")) {
+        matchedCategories.push("node", "express", "javascript");
+    }
+    if (roleLower.includes("python")) {
+        matchedCategories.push("python");
+    }
+    if (roleLower.includes("devops") || roleLower.includes("cloud") || roleLower.includes("infra")) {
+        matchedCategories.push("devops");
+    }
+    if (roleLower.includes("ml") || roleLower.includes("machine learning") || roleLower.includes("data science") || roleLower.includes("ai")) {
+        matchedCategories.push("ai-ml", "ai-integration");
+    }
+    if (roleLower.includes("java") || roleLower.includes("dsa") || roleLower.includes("algorithm")) {
+        matchedCategories.push("dsa-java");
+    }
+
+    if (matchedCategories.length === 0) {
+        for (const key of Object.keys(qBank)) {
+            if (roleLower.includes(key)) {
+                matchedCategories.push(key);
+            }
+        }
+    }
+    if (matchedCategories.length === 0) {
+        matchedCategories.push("dsa-java", "javascript", "node");
+    }
+
+    let pool = [];
+    for (const cat of matchedCategories) {
+        if (Array.isArray(qBank[cat])) {
+            pool.push(...qBank[cat]);
+        }
+    }
+
+    if (pool.length === 0) {
+        pool = [
+            ...(Array.isArray(qBank["dsa-java"]) ? qBank["dsa-java"] : []),
+            ...(Array.isArray(qBank.javascript) ? qBank.javascript : []),
+            ...(Array.isArray(qBank.node) ? qBank.node : []),
+            ...(Array.isArray(qBank.express) ? qBank.express : []),
+        ];
+    }
+
+    return pickUniqueQuestions(shuffleInPlace(pool), safeCount);
+};
+
+const getStandardQuestions = async (body, desiredCount, { excludeClosing = false } = {}) => {
+    const { company = "", jobRole, focusArea, track, mbaSpecialization } = body;
     const normalizedTrack = String(track || "").trim().toLowerCase();
+    const hasExplicitCount = Number.isFinite(Number(desiredCount)) && Number(desiredCount) > 0;
 
     if (normalizedTrack === "mba") {
-        const safeCount = Number.isFinite(Number(count)) ? Number(count) : 10;
+        const safeCount = hasExplicitCount ? Number(desiredCount) : 10;
         return {
             source: "mba-bank",
             questions: getMbaQuestionBank({ count: safeCount, specialization: mbaSpecialization }),
@@ -258,149 +355,105 @@ exports.getQuestions = async (body) => {
 
     const bank = getQuestionBank(company);
     if (bank && bank.length) {
-        const limit = Number.isFinite(Number(count)) ? Number(count) : bank.length;
-        return { source: "bank", questions: bank.slice(0, limit) };
+        const filteredBank = excludeClosing
+            ? bank.filter((q) => !/that['’]s the end of your/i.test(String(q)))
+            : bank;
+        const limit = hasExplicitCount ? Number(desiredCount) : filteredBank.length;
+        return { source: "bank", questions: filteredBank.slice(0, limit) };
     }
 
+    const safeCount = hasExplicitCount ? Number(desiredCount) : 5;
     if (String(focusArea).toLowerCase() === "technical") {
-        const safeCount = Number.isFinite(Number(count)) ? Number(count) : 5;
-        const used = new Set();
-        const shuffleInPlace = (arr) => {
-            for (let i = arr.length - 1; i > 0; i--) {
-                const j = Math.floor(Math.random() * (i + 1));
-                [arr[i], arr[j]] = [arr[j], arr[i]];
-            }
-            return arr;
-        };
-        const pickUnique = (pool, count, used) => {
-            const out = [];
-            for (const item of pool) {
-                if (out.length >= count) break;
-                const key = String(item.question || item || "").toLowerCase();
-                if (!key || used.has(key)) continue;
-                used.add(key);
-                out.push(item);
-            }
-            return out;
-        };
-
-        const qBank = questionService.QUESTIONS;
-        const roleLower = String(jobRole || "").toLowerCase();
-
-        // Dynamically build the pool based on the jobRole keywords
-        let matchedCategories = [];
-        if (roleLower.includes("react") || roleLower.includes("frontend") || roleLower.includes("web") || roleLower.includes("html") || roleLower.includes("css")) {
-            matchedCategories.push("react", "javascript", "html", "css");
-        }
-        if (roleLower.includes("node") || roleLower.includes("express") || roleLower.includes("backend")) {
-            matchedCategories.push("node", "express", "javascript");
-        }
-        if (roleLower.includes("python")) {
-            matchedCategories.push("python");
-        }
-        if (roleLower.includes("devops") || roleLower.includes("cloud") || roleLower.includes("infra")) {
-            matchedCategories.push("devops");
-        }
-        if (roleLower.includes("ml") || roleLower.includes("machine learning") || roleLower.includes("data science") || roleLower.includes("ai")) {
-            matchedCategories.push("ai-ml", "ai-integration");
-        }
-        if (roleLower.includes("java") || roleLower.includes("dsa") || roleLower.includes("algorithm")) {
-            matchedCategories.push("dsa-java");
-        }
-
-        // If no categories matched, fallback to matching any key directly
-        if (matchedCategories.length === 0) {
-            for (const key of Object.keys(qBank)) {
-                if (roleLower.includes(key)) {
-                    matchedCategories.push(key);
-                }
-            }
-        }
-        // If still empty, default to general software engineering categories
-        if (matchedCategories.length === 0) {
-            matchedCategories.push("dsa-java", "javascript", "node");
-        }
-
-        // Gather all questions from matched categories
-        let pool = [];
-        for (const cat of matchedCategories) {
-            if (Array.isArray(qBank[cat])) {
-                pool.push(...qBank[cat]);
-            }
-        }
-
-        // If the pool is empty for some reason, fallback to all technical questions
-        if (pool.length === 0) {
-            pool = [
-                ...(Array.isArray(qBank["dsa-java"]) ? qBank["dsa-java"] : []),
-                ...(Array.isArray(qBank.javascript) ? qBank.javascript : []),
-                ...(Array.isArray(qBank.node) ? qBank.node : []),
-                ...(Array.isArray(qBank.express) ? qBank.express : []),
-            ];
-        }
-
-        const questions = pickUnique(shuffleInPlace(pool), safeCount, used);
-        return { source: "topic-bank", questions };
+        return { source: "topic-bank", questions: selectTopicBankQuestions(jobRole, safeCount) };
     }
 
-// ── Resume-based 50/50 hybrid questions ─────────────────────────────────────
-    if (body.useResumeQuestions && body.resumeText && String(body.resumeText).trim().length > 100) {
-        const safeCount = Number.isFinite(Number(count)) ? Number(count) : 5;
-        const resumeCount = Math.ceil(safeCount / 2);
-        const standardCount = Math.floor(safeCount / 2);
-
-        let resumeQs = [];
-        let standardQs = [];
-
-        // Fetch resume-personalized questions
-        try {
-            const { buildResumeQuestionsPrompt } = require("../ai/prompts");
-            const rPrompt = buildResumeQuestionsPrompt({
-                resumeText: body.resumeText,
-                jobRole: body.jobRole || "Software Engineer",
-                level: body.level || "mid",
-                count: resumeCount,
-            });
-            const rAI = await callGeminiText({ prompt: rPrompt, temperature: 0.6, maxOutputTokens: 800 });
-            if (rAI.ok && rAI.text) {
-                resumeQs = normalizeLines(rAI.text).slice(0, resumeCount);
-            }
-        } catch (err) {
-            console.error("Resume question generation failed:", err.message);
-        }
-
-        // Fetch standard questions for the role
-        try {
-            const sPrompt = buildQuestionPrompt({ ...body, count: standardCount, useResumeQuestions: false });
-            const sAI = await callGeminiText({ prompt: sPrompt, temperature: 0.5, maxOutputTokens: 600 });
-            if (sAI.ok && sAI.text) {
-                standardQs = normalizeLines(sAI.text).slice(0, standardCount);
-            }
-        } catch (err) {
-            // If standard questions also fail, fall through to fallback below
-        }
-
-        // If resume extraction succeeded enough, return the blend
-        const blended = [...resumeQs, ...standardQs];
-        if (blended.length >= 2) {
-            return { source: "resume-hybrid", questions: blended };
-        }
-        // Otherwise fall through to standard question generation below
-    }
-
-    const prompt = buildQuestionPrompt(body);
+    const prompt = buildQuestionPrompt({ ...body, count: safeCount, useResumeQuestions: false });
     try {
         const ai = await callGeminiText({ prompt, temperature: 0.5, maxOutputTokens: 800 });
         if (ai.ok) {
-            const questions = normalizeLines(ai.text).slice(0, Number(count) || 5);
+            const questions = normalizeLines(ai.text).slice(0, safeCount);
             if (questions.length) return { source: "ai", questions };
         }
     } catch (err) {
         // fallback to manual
     }
 
-    const fallback = generateFallbackQuestions(body);
-    return { source: "fallback", questions: fallback };
+    return { source: "fallback", questions: generateFallbackQuestions({ ...body, count: safeCount }) };
+};
+
+// Core Business Logic: Generate Questions
+exports.getQuestions = async (body) => {
+    const { company = "", count, track } = body;
+    const normalizedTrack = String(track || "").trim().toLowerCase();
+    const resumeText = String(body.resumeText || "").trim();
+
+    // Prioritize CV personalization before static company/topic/MBA banks when Resume Mode is enabled
+    if (body.useResumeQuestions && resumeText.length > 30) {
+        const hasBank = Boolean(getQuestionBank(company));
+        const safeCount =
+            Number.isFinite(Number(count)) && Number(count) > 0
+                ? Math.max(1, Math.min(12, Number(count)))
+                : hasBank || normalizedTrack === "mba"
+                  ? 8
+                  : 5;
+        const resumeCount = Math.ceil(safeCount / 2);
+
+        let resumeQs = [];
+        let usedAi = false;
+
+        try {
+            const { buildResumeQuestionsPrompt } = require("../ai/prompts");
+            const rPrompt = buildResumeQuestionsPrompt({
+                resumeText,
+                jobRole: body.jobRole || "Software Engineer",
+                level: body.level || "mid",
+                count: resumeCount,
+            });
+            const rAI = await callGeminiText({ prompt: rPrompt, temperature: 0.6, maxOutputTokens: 800 });
+            if (rAI.ok && rAI.text) {
+                resumeQs = pickUniqueQuestions(normalizeLines(rAI.text), resumeCount);
+                usedAi = resumeQs.length > 0;
+            }
+        } catch (err) {
+            console.error("Resume question generation failed:", err.message);
+        }
+
+        if (resumeQs.length < resumeCount) {
+            const parsedResumeQs = generateResumeFallbackQuestions({
+                resumeText,
+                jobRole: body.jobRole || "Software Engineer",
+                level: body.level || "mid",
+                track: body.track || "tech",
+                focusArea: body.focusArea || "technical",
+                count: resumeCount,
+            });
+            const seen = new Set(resumeQs.map(getQuestionKey));
+            for (const q of parsedResumeQs) {
+                if (resumeQs.length >= resumeCount) break;
+                const key = getQuestionKey(q);
+                if (!seen.has(key)) {
+                    seen.add(key);
+                    resumeQs.push(q);
+                }
+            }
+        }
+
+        const standardCount = Math.max(0, safeCount - resumeQs.length);
+        const standardResult =
+            standardCount > 0
+                ? await getStandardQuestions(body, standardCount, { excludeClosing: true })
+                : { source: "resume", questions: [] };
+
+        const blended = interleaveUniqueQuestions(resumeQs, standardResult.questions || [], safeCount);
+        if (blended.length > 0) {
+            return {
+                source: usedAi ? "resume-hybrid" : "resume-parsed-hybrid",
+                questions: blended,
+            };
+        }
+    }
+
+    return getStandardQuestions(body, count);
 };
 
 // Core Business Logic: Check Answer

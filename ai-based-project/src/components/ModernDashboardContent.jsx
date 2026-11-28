@@ -1,39 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  MOCK_USER, 
-  MOCK_RECOMMENDATION, 
-  MOCK_SKILLS, 
-  MOCK_TIMELINE 
-} from '../data/mockData';
 import { useUserGoal } from '../context/UserGoalContext.jsx';
 import ExploreModeContent from './ExploreModeContent.jsx';
+import API from '../api';
+import {
+  computeDashboardStats,
+  computeScheduleRecommendation,
+  computeSkillBreakdown,
+} from '../utils/dashboardUtils.js';
 
 // --- Shared Components & Animations ---
-
-const CountdownTimer = () => {
-  const [timeLeft, setTimeLeft] = useState(2 * 60 * 60); // 2 hours
-  
-  React.useEffect(() => {
-    const timer = setInterval(() => setTimeLeft(prev => prev > 0 ? prev - 1 : 0), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const h = Math.floor(timeLeft / 3600);
-  const m = Math.floor((timeLeft % 3600) / 60);
-  const s = timeLeft % 60;
-
-  return (
-    <div className="flex gap-1.5 items-center text-lg md:text-xl font-mono font-bold text-violet-300">
-      <div className="bg-black/40 px-2.5 py-1.5 rounded-lg border border-violet-500/20 shadow-inner">{String(h).padStart(2, '0')}</div>
-      <span className="text-violet-500/50">:</span>
-      <div className="bg-black/40 px-2.5 py-1.5 rounded-lg border border-violet-500/20 shadow-inner">{String(m).padStart(2, '0')}</div>
-      <span className="text-violet-500/50">:</span>
-      <div className="bg-black/40 px-2.5 py-1.5 rounded-lg border border-violet-500/20 shadow-inner">{String(s).padStart(2, '0')}</div>
-    </div>
-  );
-};
 
 const fadeUp = (delay = 0) => ({
   initial: { opacity: 0, y: 20 },
@@ -53,9 +30,17 @@ const BentoTile = ({ children, className = '', ...props }) => (
 
 // --- Sub-components (Tiles) ---
 
-const ActionHeader = ({ userName, totalSessions, goal }) => {
+const ActionHeader = ({ userName, totalSessions, goal, latestSession, scheduleRec }) => {
   const navigate = useNavigate();
   const isFirstLogin = totalSessions === 0;
+  const lastSessionLabel = latestSession
+    ? [
+        latestSession.company || latestSession.jobRole || String(latestSession.mode || 'Mock').toUpperCase(),
+        latestSession.date ? new Date(latestSession.date).toLocaleDateString() : null,
+      ]
+        .filter(Boolean)
+        .join(' • ')
+    : 'Continue Practice';
 
   return (
     <BentoTile className="col-span-12 md:col-span-8 p-8 flex flex-col justify-center bg-white/5 backdrop-blur-2xl border-white/10 shadow-[0_0_40px_rgba(139,92,246,0.15)] overflow-hidden relative" delay={0.1}>
@@ -65,49 +50,59 @@ const ActionHeader = ({ userName, totalSessions, goal }) => {
       <div className="relative z-10 flex flex-col md:flex-row md:items-end justify-between gap-6">
         <div>
           <h1 className="text-4xl md:text-5xl font-extrabold tracking-tight text-white mb-4">
-            {isFirstLogin ? 'Welcome, ' : 'Ready, '}<span className="text-white/40">{userName || MOCK_USER.name}{!isFirstLogin && '?'}</span>
+            {isFirstLogin ? 'Welcome, ' : 'Ready, '}
+            <span className="text-white/40">{userName || 'there'}{!isFirstLogin && '?'}</span>
           </h1>
           <p className="text-gray-400 text-lg mb-8 max-w-md">
             {isFirstLogin 
               ? "Let's kick off your interview preparation journey."
-              : "Your next session starts soon. Everything is prepared."}
+              : "Your next session is ready whenever you are."}
           </p>
           
           <button 
             onClick={() => navigate('/interviewsetup', { state: { fromDashboardCTA: true } })}
             className="w-full sm:w-auto px-8 py-3.5 rounded-2xl bg-violet-600 text-white font-bold tracking-tight hover:bg-violet-500 active:scale-95 transition-all shadow-xl shadow-violet-500/20 flex flex-col items-center justify-center leading-tight"
           >
-            <span>{isFirstLogin ? "Start Today's Session →" : "Resume Last Session"}</span>
-            {!isFirstLogin && <span className="text-[10px] text-black/60 font-black uppercase tracking-widest mt-1">Binary Trees • Apr 17</span>}
+            <span>{isFirstLogin ? "Start Today's Session →" : "Start Next Session →"}</span>
+            {!isFirstLogin && <span className="text-[10px] text-white/75 font-bold uppercase tracking-widest mt-1">{lastSessionLabel}</span>}
           </button>
         </div>
         
-        {goal?.interviewDate && (
-          <div className="flex flex-col gap-2 items-start md:items-end bg-black/20 p-4 rounded-2xl border border-white/5 backdrop-blur-md self-start md:self-auto w-full md:w-auto">
+        {goal?.interviewDate ? (
+          <div className="flex flex-col gap-1.5 items-start md:items-end bg-black/20 p-4 rounded-2xl border border-white/5 backdrop-blur-md self-start md:self-auto w-full md:w-auto">
             <span className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400">Countdown to Interview</span>
-            <p className="text-sm font-bold text-violet-300">Target: {goal.interviewDate}</p>
+            <p className="text-base font-extrabold text-violet-300">
+              {scheduleRec?.interviewCountdown || `Target: ${goal.interviewDate}`}
+            </p>
+            <p className="text-[11px] text-white/45">Target: {goal.interviewDate}</p>
           </div>
-        )}
-        {!goal?.interviewDate && !isFirstLogin && (
-          <div className="flex flex-col gap-2 items-start md:items-end bg-black/20 p-4 rounded-2xl border border-white/5 backdrop-blur-md self-start md:self-auto w-full md:w-auto">
-            <span className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400">Upcoming Session</span>
-            <CountdownTimer />
+        ) : !isFirstLogin ? (
+          <div className="flex flex-col gap-1.5 items-start md:items-end bg-black/20 p-4 rounded-2xl border border-white/5 backdrop-blur-md self-start md:self-auto w-full md:w-auto">
+            <span className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400">Suggested Pace</span>
+            <p className="text-sm font-bold text-violet-300">{scheduleRec?.nextLabel || 'Today'}</p>
+            <p className="text-[11px] text-white/45">{scheduleRec?.subLabel || 'Regular pace'}</p>
           </div>
-        )}
+        ) : null}
       </div>
     </BentoTile>
   );
 };
 
-const ReadinessGauge = () => {
+const ReadinessGauge = ({ readinessScore = 0, hasSessions = false }) => {
   const navigate = useNavigate();
+  const displayPct = hasSessions ? Math.max(0, Math.min(100, readinessScore)) : 0;
+
   return (
     <BentoTile className="col-span-12 md:col-span-4 p-8 flex flex-col items-center justify-center text-center" delay={0.15}>
       <div className="flex flex-col items-center">
-        {/* Delta Pill */}
-        <div className="mb-4 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 flex items-center gap-1.5">
-          <span className="material-symbols-outlined text-xs text-emerald-400 font-black">north_east</span>
-          <span className="text-[10px] font-black text-emerald-400 uppercase tracking-widest">+6% this week</span>
+        {/* Status Pill */}
+        <div className={`mb-4 px-3 py-1 rounded-full border flex items-center gap-1.5 ${hasSessions ? 'bg-emerald-500/10 border-emerald-500/20' : 'bg-white/5 border-white/10'}`}>
+          <span className={`material-symbols-outlined text-xs font-black ${hasSessions ? 'text-emerald-400' : 'text-gray-400'}`}>
+            {hasSessions ? 'north_east' : 'schedule'}
+          </span>
+          <span className={`text-[10px] font-black uppercase tracking-widest ${hasSessions ? 'text-emerald-400' : 'text-gray-400'}`}>
+            {hasSessions ? 'Live Benchmark' : 'Baseline Ready'}
+          </span>
         </div>
 
         <div className="relative w-32 h-32 mb-4">
@@ -118,8 +113,8 @@ const ReadinessGauge = () => {
               strokeWidth="8" 
               strokeDasharray="264" 
               initial={{ strokeDashoffset: 264 }}
-              animate={{ strokeDashoffset: 264 - (264 * 84) / 100 }}
-              transition={{ duration: 1.5, ease: "easeOut", delay: 0.5 }}
+              animate={{ strokeDashoffset: 264 - (264 * displayPct) / 100 }}
+              transition={{ duration: 1.1, ease: "easeOut", delay: 0.25 }}
               strokeLinecap="round" 
               fill="transparent" 
               r="42" 
@@ -128,16 +123,16 @@ const ReadinessGauge = () => {
             />
           </svg>
           <div className="absolute inset-0 flex items-center justify-center flex-col">
-            <span className="text-3xl font-black text-white">84%</span>
+            <span className="text-3xl font-black text-white">{hasSessions ? `${displayPct}%` : '—'}</span>
           </div>
         </div>
-        <span className="text-[10px] font-black uppercase tracking-widest text-gray-500 mb-4 tracking-[0.2em]">Overall Readiness</span>
+        <span className="text-[10px] font-black uppercase text-gray-500 mb-4 tracking-[0.2em]">Overall Readiness</span>
         
         <button 
-          onClick={() => navigate('/reports')}
+          onClick={() => navigate(hasSessions ? '/reports' : '/interviewsetup')}
           className="text-[10px] font-bold text-violet-400 hover:text-white transition-colors flex items-center gap-1 group"
         >
-          Improve Score
+          {hasSessions ? 'View Detailed Reports' : 'Take First Assessment'}
           <span className="material-symbols-outlined text-xs group-hover:translate-x-0.5 transition-transform">arrow_forward</span>
         </button>
       </div>
@@ -145,7 +140,15 @@ const ReadinessGauge = () => {
   );
 };
 
-const MicroFeedbackStrip = ({ streak, sessions }) => {
+const MicroFeedbackStrip = ({
+  streak,
+  sessions,
+  bestScore = 0,
+  hasResume = false,
+  onUploadCv,
+  cvUploading = false,
+  cvStatusMsg = '',
+}) => {
   const isFirstLogin = sessions === 0;
 
   return (
@@ -153,59 +156,78 @@ const MicroFeedbackStrip = ({ streak, sessions }) => {
       {...fadeUp(0.18)}
       className="col-span-12 flex flex-col items-start gap-2 py-4"
     >
-      <div className="flex flex-wrap items-center gap-4">
-        {isFirstLogin ? (
-          <>
-            <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-white/5 border border-white/10 text-[11px] font-bold uppercase tracking-widest text-gray-400 backdrop-blur-sm">
-              <span className="material-symbols-outlined text-sm">local_fire_department</span>
-              0-day streak
-            </div>
-            <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-white/5 border border-white/10 text-[11px] font-bold uppercase tracking-widest text-gray-400 backdrop-blur-sm">
-              <span className="material-symbols-outlined text-sm">task_alt</span>
-              0 sessions
-            </div>
-            <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-white/5 border border-white/10 text-[11px] font-bold uppercase tracking-widest text-gray-400 backdrop-blur-sm">
-              <span className="material-symbols-outlined text-sm">grade</span>
-              Average: —
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-emerald-500/5 border border-emerald-500/10 text-[11px] font-bold uppercase tracking-widest text-emerald-400 backdrop-blur-sm">
-              <span className="material-symbols-outlined text-sm">trending_up</span>
-              +6% this week
-            </div>
-            {streak > 0 && (
-              <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-orange-500/5 border border-orange-500/10 text-[11px] font-bold uppercase tracking-widest text-orange-400 backdrop-blur-sm">
+      <div className="w-full flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {isFirstLogin ? (
+            <>
+              <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-white/5 border border-white/10 text-[11px] font-bold uppercase tracking-widest text-gray-400 backdrop-blur-sm">
                 <span className="material-symbols-outlined text-sm">local_fire_department</span>
-                {streak}-day streak
+                0-day streak
               </div>
-            )}
-            <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-violet-500/5 border border-violet-500/10 text-[11px] font-bold uppercase tracking-widest text-violet-400 backdrop-blur-sm">
-              <span className="material-symbols-outlined text-sm">task_alt</span>
-              {sessions} sessions
-            </div>
-            <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-amber-500/5 border border-amber-500/10 text-[11px] font-bold uppercase tracking-widest text-amber-400 backdrop-blur-sm">
-              <span className="material-symbols-outlined text-sm">grade</span>
-              Best: 92%
-            </div>
-          </>
-        )}
+              <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-white/5 border border-white/10 text-[11px] font-bold uppercase tracking-widest text-gray-400 backdrop-blur-sm">
+                <span className="material-symbols-outlined text-sm">task_alt</span>
+                0 sessions
+              </div>
+              <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-white/5 border border-white/10 text-[11px] font-bold uppercase tracking-widest text-gray-400 backdrop-blur-sm">
+                <span className="material-symbols-outlined text-sm">grade</span>
+                Average: —
+              </div>
+            </>
+          ) : (
+            <>
+              {streak > 0 && (
+                <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-orange-500/5 border border-orange-500/10 text-[11px] font-bold uppercase tracking-widest text-orange-400 backdrop-blur-sm">
+                  <span className="material-symbols-outlined text-sm">local_fire_department</span>
+                  {streak}-day streak
+                </div>
+              )}
+              <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-violet-500/5 border border-violet-500/10 text-[11px] font-bold uppercase tracking-widest text-violet-400 backdrop-blur-sm">
+                <span className="material-symbols-outlined text-sm">task_alt</span>
+                {sessions} session{sessions === 1 ? '' : 's'}
+              </div>
+              <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-amber-500/5 border border-amber-500/10 text-[11px] font-bold uppercase tracking-widest text-amber-400 backdrop-blur-sm">
+                <span className="material-symbols-outlined text-sm">grade</span>
+                Best: {bestScore}%
+              </div>
+            </>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={onUploadCv}
+          disabled={cvUploading}
+          className={`flex items-center gap-2 px-4 py-2 rounded-full border text-[11px] font-bold uppercase tracking-widest transition-all ${
+            hasResume
+              ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300 hover:bg-emerald-500/20'
+              : 'bg-violet-600/20 border-violet-500/35 text-violet-200 hover:bg-violet-600/35'
+          } disabled:opacity-50`}
+        >
+          <span aria-hidden="true" className="material-symbols-outlined text-sm">
+            {cvUploading ? 'hourglass_top' : hasResume ? 'check_circle' : 'upload_file'}
+          </span>
+          {cvUploading ? 'Uploading CV…' : hasResume ? 'CV Linked · Replace' : 'Upload CV (PDF)'}
+        </button>
       </div>
+
+      {cvStatusMsg && (
+        <p className="text-[11px] text-emerald-300/90 px-2">{cvStatusMsg}</p>
+      )}
       {isFirstLogin && (
-        <p className="text-[10px] text-gray-500 px-2 mt-1">Complete your first session to see stats</p>
+        <p className="text-[10px] text-gray-500 px-2 mt-1">Complete your first session to unlock readiness metrics</p>
       )}
     </motion.div>
   );
 };
 
-const TodaysMissionWidget = () => {
+const TodaysMissionWidget = ({ hasResume = false }) => {
   const navigate = useNavigate();
   const { goal } = useUserGoal();
   
-  const topic = goal?.weakestArea || 'Binary Trees';
+  const isMba = goal?.track === 'mba';
   const isCampus = goal?.goalType === 'campus';
-  const displayTopic = isCampus && !goal?.weakestArea ? 'Aptitude & DSA' : topic;
+  const defaultTopic = isMba ? 'Case & Strategy' : isCampus ? 'Aptitude & DSA' : 'Binary Trees';
+  const displayTopic = goal?.weakestArea || defaultTopic;
 
   return (
     <BentoTile 
@@ -223,9 +245,11 @@ const TodaysMissionWidget = () => {
 
         <h3 className="text-2xl font-bold text-white mb-2">{displayTopic}</h3>
         <p className="text-white/60 mb-6 text-sm leading-relaxed">
-          {isCampus 
-            ? "A focused drill tailored for upcoming campus placement drives."
-            : "A quick targeted drill based on your onboarding profile."}
+          {isMba
+            ? "A focused business & leadership drill tailored to your MBA prep track."
+            : isCampus 
+              ? "A focused drill tailored for upcoming campus placement drives."
+              : "A quick targeted drill based on your active prep goal."}
         </p>
 
         <div className="flex flex-wrap items-center gap-4 mb-8">
@@ -235,6 +259,11 @@ const TodaysMissionWidget = () => {
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/40 border border-white/5 text-[10px] font-bold text-white/70 uppercase tracking-widest">
             <span className="material-symbols-outlined text-[14px]">signal_cellular_alt</span> ADAPTIVE
           </div>
+          {hasResume && (
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[10px] font-bold text-emerald-300 uppercase tracking-widest">
+              <span aria-hidden="true" className="material-symbols-outlined text-[14px]">description</span> CV Linked
+            </div>
+          )}
         </div>
       </div>
 
@@ -321,8 +350,30 @@ const YourFocusAreasWidget = () => {
   );
 };
 
-const PracticeLab = () => {
+const buildQuickConfigFromGoal = (goal, hasResume = false) => {
+  const levelMap = { entry: 'entry', mid: 'mid', senior: 'senior', lead: 'lead' };
+  const rawLvl = String(goal?.experienceLevel || 'mid').toLowerCase();
+  const focusRaw = String(goal?.weakestArea || '').toLowerCase();
+  const focusArea = focusRaw.includes('system')
+    ? 'system-design'
+    : focusRaw.includes('behav') || focusRaw.includes('comm')
+      ? 'behavioral'
+      : 'technical';
+
+  return {
+    company: goal?.companies?.[0] || '',
+    jobRole: goal?.targetRole || (goal?.track === 'mba' ? 'Management Trainee' : 'Software Engineer'),
+    level: levelMap[rawLvl] || 'mid',
+    focusArea,
+    track: goal?.track || 'tech',
+    mbaSpecialization: goal?.mbaSpecialization || 'marketing',
+    useResumeQuestions: Boolean(hasResume),
+  };
+};
+
+const PracticeLab = ({ hasResume = false }) => {
   const navigate = useNavigate();
+  const { goal } = useUserGoal();
   const [activeTab, setActiveTab] = useState('Chat');
   
   const modes = [
@@ -332,12 +383,22 @@ const PracticeLab = () => {
   ];
 
   const current = modes.find(m => m.name === activeTab);
+  const quickConfig = buildQuickConfigFromGoal(goal, hasResume);
 
   return (
     <BentoTile className="col-span-12 md:col-span-6 p-8 flex flex-col bg-neutral-800/60 border-white/10" delay={0.25}>
-      <h3 className="text-xs font-black uppercase tracking-[0.2em] text-gray-500 mb-6">Practice Lab</h3>
+      <div className="flex items-center justify-between gap-2 mb-6">
+        <h3 className="text-xs font-black uppercase tracking-[0.2em] text-gray-500">Practice Lab</h3>
+        <button
+          type="button"
+          onClick={() => navigate('/interviewsetup', { state: { fromDashboardCTA: true } })}
+          className="text-[10px] font-bold uppercase tracking-wider text-violet-400 hover:text-white transition-colors"
+        >
+          Customize →
+        </button>
+      </div>
       
-      <div className="flex p-1.5 rounded-2xl bg-black/20 border border-white/5 mb-8 w-fit">
+      <div className="flex p-1.5 rounded-2xl bg-black/20 border border-white/5 mb-5 w-fit">
         {modes.map((mode) => (
           <button
             key={mode.name}
@@ -355,6 +416,12 @@ const PracticeLab = () => {
         ))}
       </div>
 
+      <p className="text-xs text-white/55 mb-5">
+        Tailored for <span className="text-white/90 font-semibold">{quickConfig.jobRole}</span>
+        {quickConfig.company ? <> at <span className="text-violet-300 font-semibold">{quickConfig.company}</span></> : null}
+        {hasResume ? <> <span className="text-emerald-400 font-semibold">&middot; CV linked</span></> : null}
+      </p>
+
       <div className="flex-1">
         <AnimatePresence mode="wait">
           <motion.div
@@ -366,7 +433,7 @@ const PracticeLab = () => {
             className="flex flex-col h-full justify-end"
           >
             <button 
-              onClick={() => navigate(current.path)}
+              onClick={() => navigate(current.path, { state: { config: quickConfig } })}
               className="w-full py-4 rounded-2xl bg-violet-600 text-white font-bold tracking-tight hover:bg-violet-500 shadow-xl shadow-violet-500/10 transition-all active:scale-[0.98]"
             >
               Initialize {activeTab}
@@ -378,39 +445,96 @@ const PracticeLab = () => {
   );
 };
 
-const SkillInsights = () => (
-  <BentoTile className="col-span-12 md:col-span-6 p-8 flex flex-col" delay={0.3}>
-    <h3 className="text-xs font-black uppercase tracking-[0.2em] text-gray-500 mb-8">Skill Insights</h3>
-    <div className="space-y-8 flex-1 flex flex-col justify-center">
-      {MOCK_SKILLS.map((skill) => (
-        <div key={skill.label} className={`relative py-4 px-2 rounded-2xl transition-all ${skill.isWeakest ? 'bg-amber-500/5 border border-amber-500/20 shadow-[0_0_15px_rgba(245,158,11,0.05)] px-4' : ''}`}>
-          <div className="flex justify-between items-end mb-4">
-            <div className="flex flex-col gap-1">
-              <span className="text-sm font-bold text-gray-300">{skill.label}</span>
-              <span className={`text-[10px] font-black uppercase tracking-wider ${skill.isWeakest ? 'text-amber-400' : 'text-gray-500'}`}>{skill.trend}</span>
-            </div>
-            <span className="text-sm font-black text-white">{skill.value}%</span>
-          </div>
-          <div className="h-2.5 w-full bg-white/5 rounded-full overflow-hidden">
-            <motion.div 
-              initial={{ width: 0 }}
-              whileInView={{ width: `${skill.value}%` }}
-              viewport={{ once: true }}
-              transition={{ duration: 1, delay: 0.2 }}
-              className={`h-full rounded-full ${skill.isWeakest ? 'bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.4)]' : skill.color}`} 
-            />
-          </div>
+const SkillInsights = ({ skillBreakdown = [], onStartPractice }) => {
+  const weakest = skillBreakdown.find((s) => s.isWeakest) || skillBreakdown[skillBreakdown.length - 1];
+
+  return (
+    <BentoTile className="col-span-12 md:col-span-6 p-8 flex flex-col justify-between" delay={0.3}>
+      <div>
+        <div className="flex items-center justify-between gap-2 mb-6">
+          <h3 className="text-xs font-black uppercase tracking-[0.2em] text-gray-500">Mode & Skill Insights</h3>
+          {skillBreakdown.length > 0 && (
+            <span className="text-[10px] font-bold uppercase tracking-wider text-white/40">
+              Live averages
+            </span>
+          )}
         </div>
-      ))}
-    </div>
-    <div className="mt-8 pt-6 border-t border-white/5">
-      <p className="text-[10px] text-gray-500 font-medium leading-relaxed">
-        <span className="material-symbols-outlined text-xs align-bottom mr-1 text-violet-400">psychology</span>
-        Focus on <span className="text-amber-400 font-bold">Communication</span> to boost your overall score.
-      </p>
-    </div>
-  </BentoTile>
-);
+
+        {skillBreakdown.length === 0 ? (
+          <div className="py-10 px-4 rounded-2xl bg-black/20 border border-dashed border-white/10 text-center">
+            <span aria-hidden="true" className="material-symbols-outlined text-3xl text-gray-600 mb-3 block">
+              insights
+            </span>
+            <p className="text-sm font-semibold text-white/75 mb-1">No mode breakdown yet</p>
+            <p className="text-xs text-gray-500 mb-4 max-w-xs mx-auto">
+              Complete a Chat, Voice, Video, or DSA mock to compare your real scores across formats.
+            </p>
+            <button
+              type="button"
+              onClick={onStartPractice}
+              className="text-xs font-bold text-violet-400 hover:text-white transition-colors"
+            >
+              Take your first mock →
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-5">
+            {skillBreakdown.map((skill) => (
+              <div
+                key={skill.key}
+                className={`relative py-3.5 px-3 rounded-2xl transition-all ${
+                  skill.isWeakest
+                    ? 'bg-amber-500/5 border border-amber-500/20 shadow-[0_0_15px_rgba(245,158,11,0.05)]'
+                    : ''
+                }`}
+              >
+                <div className="flex justify-between items-end mb-2.5">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-sm font-bold text-gray-200">{skill.label}</span>
+                    <span className={`text-[10px] font-black uppercase tracking-wider ${skill.isWeakest ? 'text-amber-400' : 'text-gray-500'}`}>
+                      {skill.trend}
+                    </span>
+                  </div>
+                  <span className="text-sm font-black text-white">{skill.value}%</span>
+                </div>
+                <div className="h-2.5 w-full bg-white/5 rounded-full overflow-hidden">
+                  <motion.div
+                    initial={{ width: 0 }}
+                    whileInView={{ width: `${skill.value}%` }}
+                    viewport={{ once: true }}
+                    transition={{ duration: 0.9, delay: 0.15 }}
+                    className={`h-full rounded-full ${
+                      skill.isWeakest ? 'bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.4)]' : skill.color
+                    }`}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {weakest && (
+        <div className="mt-6 pt-5 border-t border-white/5">
+          <p className="text-[11px] text-gray-400 font-medium leading-relaxed">
+            <span aria-hidden="true" className="material-symbols-outlined text-xs align-bottom mr-1 text-violet-400">
+              psychology
+            </span>
+            {weakest.isWeakest ? (
+              <>
+                Focus on <span className="text-amber-400 font-bold">{weakest.label}</span> to lift your overall readiness score.
+              </>
+            ) : (
+              <>
+                Consistent scores across practiced modes — challenge yourself with harder edge cases.
+              </>
+            )}
+          </p>
+        </div>
+      )}
+    </BentoTile>
+  );
+};
 
 export const TargetCompaniesWidget = () => {
   const { goal } = useUserGoal();
@@ -431,9 +555,17 @@ export const TargetCompaniesWidget = () => {
         </div>
         <div className="flex flex-wrap gap-2 mb-6">
           {companies.map(c => (
-            <div key={c} className="px-4 py-2 rounded-xl bg-black/30 border border-white/5 flex items-center gap-2">
-              <span className="text-sm font-bold text-gray-300">{c}</span>
-            </div>
+            <button
+              key={c}
+              type="button"
+              onClick={() => navigate('/interviewsetup', { state: { company: c } })}
+              className="px-4 py-2 rounded-xl bg-black/30 hover:bg-indigo-500/15 border border-white/5 hover:border-indigo-400/40 flex items-center gap-2 transition-colors group"
+            >
+              <span className="text-sm font-bold text-gray-300 group-hover:text-white">{c}</span>
+              <span aria-hidden="true" className="material-symbols-outlined text-xs text-gray-500 group-hover:text-indigo-300">
+                arrow_outward
+              </span>
+            </button>
           ))}
           {companies.length === 0 && (
             <p className="text-sm text-gray-500">No companies selected during onboarding.</p>
@@ -442,7 +574,11 @@ export const TargetCompaniesWidget = () => {
       </div>
       
       {companies.length > 0 && (
-        <button onClick={() => navigate('/interviewsetup')} className="w-fit text-[11px] font-bold text-indigo-400 hover:text-white transition-colors flex items-center gap-1 group">
+        <button
+          type="button"
+          onClick={() => navigate('/interviewsetup', { state: { company: companies[0] } })}
+          className="w-fit text-[11px] font-bold text-indigo-400 hover:text-white transition-colors flex items-center gap-1 group"
+        >
           Practice {companies[0]}-style questions
           <span className="material-symbols-outlined text-sm group-hover:translate-x-1 transition-transform">arrow_forward</span>
         </button>
@@ -451,9 +587,11 @@ export const TargetCompaniesWidget = () => {
   );
 };
 
-export const RecommendedScheduleWidget = () => {
+export const RecommendedScheduleWidget = ({ scheduleRec }) => {
   const { goal } = useUserGoal();
   const navigate = useNavigate();
+  const nextLabel = scheduleRec?.nextLabel || 'Today — Start your baseline';
+  const subLabel = scheduleRec?.subLabel || `${goal?.schedule || 'Regular'} pace`;
   
   return (
     <BentoTile className="col-span-12 md:col-span-6 p-8 flex flex-col justify-between" delay={0.35}>
@@ -465,7 +603,7 @@ export const RecommendedScheduleWidget = () => {
             </div>
             <div>
               <h3 className="text-xs font-black uppercase tracking-[0.2em] text-gray-500">Recommended Schedule</h3>
-              <p className="text-sm font-bold text-white">{goal?.schedule || 'Regular Pace'}</p>
+              <p className="text-sm font-bold text-white">{goal?.schedule || 'Regular'} Pace</p>
             </div>
           </div>
           <button onClick={() => navigate('/profile')} className="text-[10px] font-bold text-violet-400 hover:text-white transition-colors uppercase tracking-widest">
@@ -476,8 +614,10 @@ export const RecommendedScheduleWidget = () => {
         <div className="flex items-center gap-3 p-4 rounded-2xl bg-black/30 border border-white/5">
           <span className="material-symbols-outlined text-gray-400">event_upcoming</span>
           <div>
-            <p className="text-[10px] font-black uppercase tracking-widest text-gray-500 mb-0.5">Next Suggested Session</p>
-            <p className="text-sm font-bold text-white">Tomorrow</p>
+            <p className="text-[10px] font-black uppercase tracking-widest text-gray-500 mb-0.5">
+              Next Suggested Session &middot; {subLabel}
+            </p>
+            <p className="text-sm font-bold text-white">{nextLabel}</p>
           </div>
         </div>
       </div>
@@ -485,7 +625,7 @@ export const RecommendedScheduleWidget = () => {
   );
 };
 
-const ProgressTimeline = ({ history }) => {
+const ProgressTimeline = ({ history, totalSessions = 0, avgScore = 0 }) => {
   const [expandedIdx, setExpandedIdx] = useState(0);
   const navigate = useNavigate();
 
@@ -506,12 +646,9 @@ const ProgressTimeline = ({ history }) => {
           isReal: true,
         };
       })
-    : MOCK_TIMELINE;
+    : [];
 
-  const avgScore = (history && history.length > 0)
-    ? Math.round(history.reduce((acc, s) => acc + (s.score <= 10 ? s.score * 10 : s.score), 0) / history.length)
-    : 82;
-  const sessionCount = (history && history.length > 0) ? history.length : 4;
+  const sessionCount = totalSessions > 0 ? totalSessions : displayTimeline.length;
 
   if (displayTimeline.length === 0) {
     return (
@@ -614,17 +751,25 @@ const ProgressTimeline = ({ history }) => {
           </div>
         ))}
       </div>
+      {sessionCount > displayTimeline.length && (
+        <div className="mt-8 flex justify-center">
+          <button
+            type="button"
+            onClick={() => navigate('/reports')}
+            className="px-6 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white/80 hover:text-white transition-colors"
+          >
+            View all {sessionCount} sessions →
+          </button>
+        </div>
+      )}
     </motion.section>
   );
 };
 
 // --- Main Layout ---
 
-import API from '../api';
-import { useEffect } from 'react';
-
 const ModeToggle = ({ mode, setMode }) => (
-  <div className="flex items-center gap-2 p-1.5 rounded-2xl bg-black/20 border border-white/5 w-fit mb-8">
+  <div className="flex items-center gap-2 p-1.5 rounded-2xl bg-black/20 border border-white/5 w-fit">
     {[['guided', 'explore_nearby', 'Guided'], ['explore', 'travel_explore', 'Explore']].map(([id, icon, label]) => (
       <button key={id} onClick={() => setMode(id)}
         className={`relative flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold transition-all ${mode === id ? 'text-white' : 'text-gray-500 hover:text-gray-300'}`}>
@@ -637,6 +782,150 @@ const ModeToggle = ({ mode, setMode }) => (
     ))}
   </div>
 );
+
+const GoalSwitcher = () => {
+  const navigate = useNavigate();
+  const { goal, savedGoals, activeGoalId, switchGoal, deleteGoal } = useUserGoal();
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onPointerDown = (e) => {
+      if (containerRef.current && !containerRef.current.contains(e.target)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const activeLabel = goal?.label || goal?.targetRole || 'Active Prep Goal';
+
+  return (
+    <div ref={containerRef} className="relative z-30">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        className="flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 transition-colors text-left"
+      >
+        <span aria-hidden="true" className="material-symbols-outlined text-base text-violet-400">
+          flag
+        </span>
+        <div className="max-w-[210px] sm:max-w-[280px] truncate">
+          <span className="text-[10px] font-black uppercase tracking-widest text-white/40 mr-1.5">Goal:</span>
+          <span className="text-xs sm:text-sm font-bold text-white">{activeLabel}</span>
+        </div>
+        {savedGoals.length > 1 && (
+          <span className="px-1.5 py-0.5 rounded-md bg-violet-500/20 text-violet-300 text-[10px] font-black">
+            {savedGoals.length}
+          </span>
+        )}
+        <span aria-hidden="true" className={`material-symbols-outlined text-base text-white/50 transition-transform ${open ? 'rotate-180' : ''}`}>
+          expand_more
+        </span>
+      </button>
+
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            role="menu"
+            initial={{ opacity: 0, y: 6, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 6, scale: 0.98 }}
+            transition={{ duration: 0.15 }}
+            className="absolute right-0 mt-2 w-80 rounded-2xl bg-[#0e0e14] border border-white/15 shadow-2xl p-2 backdrop-blur-xl"
+          >
+            <p className="px-3 py-1.5 text-[10px] font-black uppercase tracking-widest text-white/35">
+              Saved Prep Goals
+            </p>
+            <div className="space-y-1 max-h-60 overflow-y-auto custom-scrollbar">
+              {(savedGoals.length > 0 ? savedGoals : [{ id: activeGoalId || 'default', label: activeLabel, targetRole: goal?.targetRole, weakestArea: goal?.weakestArea }]).map((g) => {
+                const isActive = g.id === activeGoalId || savedGoals.length <= 1;
+                return (
+                  <div
+                    key={g.id}
+                    className={`flex items-center justify-between gap-2 p-2.5 rounded-xl transition-colors ${
+                      isActive ? 'bg-violet-600/20 border border-violet-500/35' : 'hover:bg-white/5 border border-transparent'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void switchGoal(g.id);
+                        setOpen(false);
+                      }}
+                      className="flex-1 text-left min-w-0"
+                    >
+                      <p className="text-xs font-bold text-white truncate flex items-center gap-1.5">
+                        {isActive && (
+                          <span aria-hidden="true" className="material-symbols-outlined text-xs text-emerald-400">
+                            check_circle
+                          </span>
+                        )}
+                        <span className="truncate">{g.label || g.targetRole || 'Prep Goal'}</span>
+                      </p>
+                      {g.weakestArea && (
+                        <p className="text-[10px] text-white/45 truncate mt-0.5">
+                          Focus: {g.weakestArea}
+                        </p>
+                      )}
+                    </button>
+
+                    {savedGoals.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => void deleteGoal(g.id)}
+                        aria-label={`Delete goal ${g.label || 'entry'}`}
+                        className="p-1 rounded-lg text-white/30 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                      >
+                        <span aria-hidden="true" className="material-symbols-outlined text-sm">delete</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="mt-2 pt-2 border-t border-white/10 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  navigate('/change-goal');
+                }}
+                className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-white/80 flex items-center justify-center gap-1.5"
+              >
+                <span aria-hidden="true" className="material-symbols-outlined text-sm">edit</span>
+                Edit Active
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  navigate('/onboarding?mode=add');
+                }}
+                className="px-3 py-2 rounded-xl bg-violet-600/20 hover:bg-violet-600/35 border border-violet-500/30 text-xs font-bold text-violet-200 flex items-center justify-center gap-1.5"
+              >
+                <span aria-hidden="true" className="material-symbols-outlined text-sm">add</span>
+                Add Goal
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+};
 
 const NudgeBanner = ({ onSwitch, onDismiss }) => (
   <motion.div initial={{ opacity: 0, y: -12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -12 }}
@@ -655,8 +944,12 @@ const NudgeBanner = ({ onSwitch, onDismiss }) => (
 );
 
 export const ModernDashboardContent = ({ className = '' }) => {
+  const navigate = useNavigate();
   const [userData, setUserData] = useState(null);
   const [history, setHistory] = useState([]);
+  const [cvUploading, setCvUploading] = useState(false);
+  const [cvStatusMsg, setCvStatusMsg] = useState('');
+  const cvInputRef = useRef(null);
   const { dashboardMode, setDashboardMode, shouldShowNudge, dismissNudge, goal } = useUserGoal();
 
   useEffect(() => {
@@ -669,20 +962,67 @@ export const ModernDashboardContent = ({ className = '' }) => {
     fetch('/api/interview/history', { credentials: 'include', headers })
       .then(res => res.json())
       .then(data => {
-        if (data && data.history) {
-          setHistory(data.history.slice(0, 3)); // Only get the last 3 sessions for Dashboard Recent Sessions!
+        if (data && Array.isArray(data.history)) {
+          setHistory(data.history);
         }
       })
       .catch(err => console.error("Error fetching history", err));
   }, []);
 
-  const totalSessions = history.length > 0 ? history.length : (userData?.totalSessions || 0);
+  const stats = computeDashboardStats(history, userData?.totalSessions || 0);
+  const skillBreakdown = computeSkillBreakdown(history);
+  const scheduleRec = computeScheduleRecommendation({
+    schedule: goal?.schedule,
+    latestSession: stats.latestSession,
+    interviewDate: goal?.interviewDate,
+  });
+  const hasSavedResume = Boolean(userData?.resumeText && userData.resumeText.trim().length > 10);
+
+  const handleCvFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.pdf')) {
+      setCvStatusMsg('Please choose a PDF file for your resume.');
+      return;
+    }
+    setCvUploading(true);
+    setCvStatusMsg('');
+    try {
+      const form = new FormData();
+      form.append('resume', file);
+      await API.post('/upload-resume', form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      const meRes = await API.get('/me').catch(() => null);
+      if (meRes?.data?.user) {
+        setUserData(meRes.data.user);
+      } else {
+        setUserData((prev) => ({ ...(prev || {}), resumeText: 'uploaded-resume-placeholder-text' }));
+      }
+      window.dispatchEvent(new Event('mockneto-resume-updated'));
+      setCvStatusMsg(`Saved "${file.name}" — CV questions enabled across all modes.`);
+    } catch {
+      setCvStatusMsg('Could not upload CV right now. Please try a valid PDF.');
+    } finally {
+      setCvUploading(false);
+    }
+  };
 
   return (
     <div className={`pt-8 px-4 md:px-6 ${className}`}>
-      {/* Mode toggle */}
-      <div className="max-w-7xl mx-auto">
+      <input
+        ref={cvInputRef}
+        type="file"
+        accept=".pdf"
+        className="hidden"
+        onChange={handleCvFileChange}
+      />
+
+      {/* Mode toggle + Active Goal Switcher */}
+      <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4 mb-8">
         <ModeToggle mode={dashboardMode} setMode={setDashboardMode} />
+        <GoalSwitcher />
       </div>
 
       <AnimatePresence mode="wait">
@@ -690,18 +1030,41 @@ export const ModernDashboardContent = ({ className = '' }) => {
           <motion.main key="guided" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -12 }}
             transition={{ duration: 0.3 }} className="max-w-7xl mx-auto pb-20">
             <div className="grid grid-cols-12 gap-6">
-              <ActionHeader userName={userData?.UserName} totalSessions={totalSessions} goal={goal} />
-              <ReadinessGauge />
-              <MicroFeedbackStrip streak={userData?.streak?.current || 0} sessions={totalSessions} />
+              <ActionHeader
+                userName={userData?.UserName}
+                totalSessions={stats.totalSessions}
+                goal={goal}
+                latestSession={stats.latestSession}
+                scheduleRec={scheduleRec}
+              />
+              <ReadinessGauge readinessScore={stats.avgScore} hasSessions={stats.totalSessions > 0} />
+              <MicroFeedbackStrip
+                streak={userData?.streak?.current || 0}
+                sessions={stats.totalSessions}
+                bestScore={stats.bestScore}
+                hasResume={hasSavedResume}
+                onUploadCv={() => cvInputRef.current?.click()}
+                cvUploading={cvUploading}
+                cvStatusMsg={cvStatusMsg}
+              />
+              <PracticeLab hasResume={hasSavedResume} />
               {(goal?.weakestArea?.toLowerCase()?.includes('dsa') || goal?.weakestArea?.toLowerCase()?.includes('data structures') || goal?.weakestArea?.toLowerCase()?.includes('algorithms') || goal?.weakestArea?.toLowerCase()?.includes('coding')) ? (
                 <DSACodingWidget />
               ) : (
-                <TodaysMissionWidget />
+                <TodaysMissionWidget hasResume={hasSavedResume} />
               )}
+              <SkillInsights
+                skillBreakdown={skillBreakdown}
+                onStartPractice={() => navigate('/interviewsetup', { state: { fromDashboardCTA: true } })}
+              />
               <YourFocusAreasWidget />
               <TargetCompaniesWidget />
-              <RecommendedScheduleWidget />
-              <ProgressTimeline history={history} />
+              <RecommendedScheduleWidget scheduleRec={scheduleRec} />
+              <ProgressTimeline
+                history={stats.recentHistory}
+                totalSessions={stats.totalSessions}
+                avgScore={stats.avgScore}
+              />
             </div>
           </motion.main>
         ) : (

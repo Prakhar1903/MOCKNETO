@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useUserGoal } from '../context/UserGoalContext.jsx';
+import { COMPANY_CATEGORIES, COMPANY_LIST, CURATED_BANK_COMPANIES } from '../data/mockData.js';
+import { resolveSetupPrefill } from '../utils/dashboardUtils.js';
 import API from '../api.jsx';
 
 const PERSONAS = [
@@ -37,18 +39,27 @@ const PERSONAS = [
   },
 ];
 
-const PREMIUM_COMPANIES = ['Google', 'Amazon', 'Microsoft', 'Netflix', 'Meta', 'Apple', 'Adobe', 'Uber', 'Airbnb'];
-const BUILT_IN_BANK = ['Google', 'Amazon', 'Microsoft'];
+const PREMIUM_COMPANIES = COMPANY_LIST;
+const BUILT_IN_BANK = CURATED_BANK_COMPANIES;
 
 const CompanyLogo = ({ companyName }) => {
   const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    setHasError(false);
+  }, [companyName]);
   
   if (!companyName) return <span className="text-base">🎯</span>;
   const name = companyName.toLowerCase().trim();
   const domainMap = {
     google: 'google.com', amazon: 'amazon.com', microsoft: 'microsoft.com',
     meta: 'meta.com', apple: 'apple.com', netflix: 'netflix.com',
-    adobe: 'adobe.com', uber: 'uber.com', airbnb: 'airbnb.com'
+    adobe: 'adobe.com', uber: 'uber.com', airbnb: 'airbnb.com',
+    flipkart: 'flipkart.com', swiggy: 'swiggy.in', zomato: 'zomato.com',
+    razorpay: 'razorpay.com', paytm: 'paytm.com', tcs: 'tcs.com',
+    infosys: 'infosys.com', wipro: 'wipro.com', accenture: 'accenture.com',
+    stripe: 'stripe.com', nvidia: 'nvidia.com', oracle: 'oracle.com',
+    'goldman sachs': 'goldmansachs.com', deloitte: 'deloitte.com',
   };
   const domain = domainMap[name] || `${name.replace(/\s+/g, '')}.com`;
   
@@ -132,7 +143,9 @@ export default function InterviewSetup() {
   const [jobRole, setJobRole] = useState('Software Engineer');
   const [level, setLevel] = useState('mid');
   const [track, setTrack] = useState('tech');
+  const [mbaSpecialization, setMbaSpecialization] = useState('marketing');
   const [focusArea, setFocusArea] = useState('Technical');
+  const [activeCompanyCat, setActiveCompanyCat] = useState(COMPANY_CATEGORIES[0].id);
   const [personaIdx, setPersonaIdx] = useState(0);
   const [hintCredits] = useState(3);
   const [useResumeQuestions, setUseResumeQuestions] = useState(false);
@@ -175,6 +188,7 @@ export default function InterviewSetup() {
         const text = res.data?.user?.resumeText;
         if (text && text.trim().length > 10) {
           setHasResume(true);
+          setUseResumeQuestions(true);
         }
       })
       .catch(err => {
@@ -198,31 +212,49 @@ export default function InterviewSetup() {
   }, []);
 
   useEffect(() => {
-    const { fromDashboardCTA, defaultTopic } = location.state || {};
-    if (fromDashboardCTA && goal && !hasAutoFilled.current) {
+    const prefill = resolveSetupPrefill({
+      state: location.state,
+      search: location.search,
+      goal,
+    });
+    const hasPrefillData =
+      prefill.fromDashboardCTA ||
+      Boolean(prefill.company) ||
+      Boolean(prefill.topic) ||
+      Boolean(prefill.mode) ||
+      Boolean(prefill.level);
+
+    if ((goal || hasPrefillData) && !hasAutoFilled.current) {
       hasAutoFilled.current = true;
-      
-      if (goal.companies && goal.companies.length > 0) {
-        setCompany(goal.companies[0]);
-      } else {
-        setCompany('Google');
-      }
-      
-      setMode('chat');
-      
-      if (goal.targetRole) setJobRole(goal.targetRole);
-      if (goal.experienceLevel) setLevel(goal.experienceLevel.toLowerCase());
-      
-      if (defaultTopic) {
-        setFocusArea(defaultTopic);
-      } else if (goal.weakestArea) {
+      if (goal?.targetRole) setJobRole(goal.targetRole);
+      if (goal?.experienceLevel) setLevel(goal.experienceLevel.toLowerCase());
+      if (goal?.track) setTrack(goal.track);
+      if (goal?.mbaSpecialization) setMbaSpecialization(goal.mbaSpecialization);
+
+      if (prefill.level) setLevel(prefill.level);
+      if (prefill.topic) {
+        setFocusArea(prefill.topic);
+      } else if (goal?.weakestArea) {
         setFocusArea(goal.weakestArea);
       }
-      
-      // Fast forward to summary step
-      setStep(3);
+
+      if (prefill.company) {
+        setCompany(prefill.company);
+      }
+      if (prefill.mode) {
+        setMode(prefill.mode);
+      } else if (prefill.fromDashboardCTA) {
+        setMode('chat');
+      }
+
+      if (prefill.shouldJumpToReady) {
+        if (!prefill.company) setCompany(goal?.companies?.[0] || 'Google');
+        setStep(3);
+      } else if (prefill.shouldJumpToModeOnly) {
+        setStep(1);
+      }
     }
-  }, [location.state, goal]);
+  }, [location.state, location.search, goal]);
 
   const persona = PERSONAS[personaIdx];
 
@@ -262,7 +294,18 @@ export default function InterviewSetup() {
 
   const handleStart = () => {
     if (step < 3) return;
-    const config = { company, jobRole, level, focusArea, track, mbaSpecialization: 'marketing', personaIdx, useResumeQuestions, autoPlayVoice, micTested: isMicOn };
+    const config = {
+      company,
+      jobRole,
+      level,
+      focusArea,
+      track,
+      mbaSpecialization: track === 'mba' ? mbaSpecialization : 'marketing',
+      personaIdx,
+      useResumeQuestions,
+      autoPlayVoice,
+      micTested: isMicOn,
+    };
     const path = mode === 'video' ? '/video-interview' : mode === 'voice' ? '/voice-interview' : '/chat-interview';
     navigate(path, { state: { config } });
   };
@@ -506,6 +549,53 @@ export default function InterviewSetup() {
                     </motion.div>
                   )}
                 </AnimatePresence>
+              </div>
+
+              {/* Quick-Pick Company Pills */}
+              <div className="mt-3 space-y-2.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {COMPANY_CATEGORIES.map((cat) => (
+                    <button
+                      type="button"
+                      key={cat.id}
+                      onClick={() => setActiveCompanyCat(cat.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                        activeCompanyCat === cat.id
+                          ? 'bg-violet-500/20 text-violet-300 border border-violet-500/35'
+                          : 'bg-white/[0.03] text-white/40 hover:text-white/75 border border-white/5'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(COMPANY_CATEGORIES.find((c) => c.id === activeCompanyCat)?.companies || []).map((c) => {
+                    const active = company.toLowerCase() === c.toLowerCase();
+                    const curated = BUILT_IN_BANK.includes(c);
+                    return (
+                      <button
+                        type="button"
+                        key={c}
+                        onClick={() => {
+                          setCompany(c);
+                          setShowSuggestions(false);
+                          setStep(1);
+                        }}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
+                          active
+                            ? 'bg-violet-600/25 border-violet-400 text-white'
+                            : 'bg-white/[0.03] border-white/8 text-white/65 hover:border-white/25 hover:text-white'
+                        }`}
+                      >
+                        <span>{c}</span>
+                        {curated && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" title="Curated Question Bank" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </motion.div>
 

@@ -2,9 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useMediaPipeAnalysis } from "../hooks/useMediaPipeAnalysis";
+import { useSavedResume } from "../hooks/useSavedResume";
 import { useSpeechPacing } from "../hooks/useSpeechPacing";
 import { AnalysisOverlay } from "../components/AnalysisOverlay";
 import { SentimentRibbon } from "../components/SentimentRibbon";
+import { AvatarInterviewer3D } from "../components/AvatarInterviewer3D";
+import { StructuredFeedback } from "../components/StructuredFeedback";
+import { buildSpeechTimeline } from "../utils/avatarLipSync";
 import {
   getMbaFocusAreas,
   getMbaJobRoleSuggestions,
@@ -33,6 +37,9 @@ const VideoInterview = () => {
     track: routeConfig.track || "tech",
     mbaSpecialization: routeConfig.mbaSpecialization || "marketing",
   });
+  const { hasResume, useResumeQuestions, setUseResumeQuestions } = useSavedResume(
+    routeConfig.useResumeQuestions
+  );
 
   const [permissionError, setPermissionError] = useState("");
   const [isPreviewOn, setIsPreviewOn] = useState(false);
@@ -90,8 +97,12 @@ const VideoInterview = () => {
     fillerCount,
     fillerWarning,
     silenceSeconds,
+    transcript,
     interimTranscript,
     startListening,
+    pauseListening,
+    resumeListening,
+    resetTranscript,
     stopListening
   } = useSpeechPacing(persona);
 
@@ -118,6 +129,155 @@ const VideoInterview = () => {
   const [isEvaluated, setIsEvaluated] = useState(false);
   const [isNotesOpen, setIsNotesOpen] = useState(false);
   const [isTranscriptOpen, setIsTranscriptOpen] = useState(false);
+
+  // 3D Avatar Speech Synthesis & Lip-Sync State
+  const [isAvatarSpeaking, setIsAvatarSpeaking] = useState(false);
+  const [isAvatarMuted, setIsAvatarMuted] = useState(false);
+  const [isAvatarMotionPaused, setIsAvatarMotionPaused] = useState(false);
+  const [activeCaption, setActiveCaption] = useState("");
+  const speechTimelineRef = useRef(buildSpeechTimeline("", 1));
+  const isMutedRef = useRef(false);
+  const answerModeRef = useRef("speech");
+  const speakFallbackTimerRef = useRef(null);
+  const speakGenerationRef = useRef(0);
+
+  const stopAvatarSpeech = useCallback(() => {
+    speakGenerationRef.current += 1;
+    if (speakFallbackTimerRef.current) {
+      clearTimeout(speakFallbackTimerRef.current);
+      speakFallbackTimerRef.current = null;
+    }
+    try {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {}
+    speechTimelineRef.current = { ...speechTimelineRef.current, active: false };
+    setIsAvatarSpeaking(false);
+  }, []);
+
+  const pickPersonaVoice = useCallback((targetPersona) => {
+    try {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
+      const voices = window.speechSynthesis.getVoices() || [];
+      const english = voices.filter((v) => /^en/i.test(v.lang));
+      if (!english.length) return null;
+
+      if (targetPersona === "strict") {
+        return (
+          english.find((v) => /male|daniel|david|alex|mark|guy|rishi/i.test(v.name)) ||
+          english[0]
+        );
+      }
+      return (
+        english.find((v) => /female|samantha|victoria|karen|zira|aria|jenny|neerja|priya/i.test(v.name)) ||
+        english.find((v) => /google/i.test(v.name)) ||
+        english[0]
+      );
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const speakAvatarText = useCallback(
+    (rawText, { onComplete } = {}) => {
+      const cleanText = String(rawText || "").replace(/\s+/g, " ").trim();
+      if (!cleanText) {
+        onComplete?.();
+        return;
+      }
+
+      stopAvatarSpeech();
+      const gen = speakGenerationRef.current;
+      const rate = persona === "strict" ? 0.96 : persona === "technical" ? 1.02 : 1.0;
+      const pitch = persona === "strict" ? 0.88 : persona === "friendly" ? 1.08 : 1.02;
+
+      setActiveCaption(cleanText);
+      setAiState("asking");
+
+      const canSpeakAudio =
+        !isMutedRef.current &&
+        typeof window !== "undefined" &&
+        "speechSynthesis" in window &&
+        typeof SpeechSynthesisUtterance !== "undefined";
+
+      if (!canSpeakAudio) {
+        speechTimelineRef.current = buildSpeechTimeline(cleanText, rate);
+        setIsAvatarSpeaking(true);
+        const visualMs = Math.min(5500, Math.max(1800, cleanText.length * 42));
+        speakFallbackTimerRef.current = setTimeout(() => {
+          if (speakGenerationRef.current !== gen) return;
+          speechTimelineRef.current.active = false;
+          setIsAvatarSpeaking(false);
+          setAiState("listening");
+          onComplete?.();
+        }, visualMs);
+        return;
+      }
+
+      // Pause STT briefly while the AI speaks to prevent self-transcription
+      pauseListening();
+
+      const finishSpeaking = () => {
+        if (speakGenerationRef.current !== gen) return;
+        speechTimelineRef.current.active = false;
+        setIsAvatarSpeaking(false);
+        setAiState("listening");
+        if (answerModeRef.current === "speech") {
+          resumeListening();
+        }
+        onComplete?.();
+      };
+
+      try {
+        const utter = new SpeechSynthesisUtterance(cleanText);
+        utter.lang = persona === "friendly" ? "en-IN" : "en-US";
+        utter.rate = rate;
+        utter.pitch = pitch;
+        const selectedVoice = pickPersonaVoice(persona);
+        if (selectedVoice) utter.voice = selectedVoice;
+
+        utter.onstart = () => {
+          if (speakGenerationRef.current !== gen) return;
+          speechTimelineRef.current = buildSpeechTimeline(cleanText, utter.rate);
+          setIsAvatarSpeaking(true);
+          setAiState("asking");
+        };
+
+        utter.onboundary = (ev) => {
+          if (speakGenerationRef.current !== gen) return;
+          if (typeof ev.charIndex === "number" && speechTimelineRef.current) {
+            speechTimelineRef.current.lastBoundaryIndex = ev.charIndex;
+            speechTimelineRef.current.lastBoundaryMs = performance.now();
+          }
+        };
+
+        utter.onend = finishSpeaking;
+        utter.onerror = finishSpeaking;
+
+        // Guard against browsers where speechSynthesis silently stalls before onstart
+        speechTimelineRef.current = buildSpeechTimeline(cleanText, rate);
+        setIsAvatarSpeaking(true);
+        window.speechSynthesis.speak(utter);
+      } catch {
+        finishSpeaking();
+      }
+    },
+    [persona, stopAvatarSpeech, pauseListening, resumeListening, pickPersonaVoice]
+  );
+
+  const toggleAvatarMute = useCallback(() => {
+    setIsAvatarMuted((prev) => {
+      const next = !prev;
+      isMutedRef.current = next;
+      if (next) {
+        stopAvatarSpeech();
+        if (answerModeRef.current === "speech") resumeListening();
+        setAiState("listening");
+      }
+      return next;
+    });
+  }, [stopAvatarSpeech, resumeListening]);
 
   const micIdleTimerRef = useRef(null);
 
@@ -413,6 +573,7 @@ const VideoInterview = () => {
 
   useEffect(() => {
     return () => {
+      stopAvatarSpeech();
       stopStream();
       if (audioContextRef.current && audioContextRef.current.state !== "closed") {
         audioContextRef.current.close().catch(()=>{});
@@ -495,7 +656,8 @@ const VideoInterview = () => {
           focusArea: interviewDetails.focusArea,
           track: interviewDetails.track,
           mbaSpecialization: interviewDetails.mbaSpecialization,
-      persona,
+          useResumeQuestions: Boolean(useResumeQuestions),
+          persona,
           ...(useBank ? {} : { count: 5 }),
         }),
       });
@@ -524,6 +686,11 @@ const VideoInterview = () => {
 
       setEyeContactReady(false);
       setHasSpoken(false);
+      setIntroPhase(true);
+      setIntroCountdown(3);
+      setIsEvaluated(false);
+      setActiveCaption("");
+      resetTranscript();
       eyeContactTimerRef.current = setTimeout(() => setEyeContactReady(true), 10000);
       setQuestions(capped);
       setInterviewStage("interview");
@@ -564,16 +731,28 @@ const VideoInterview = () => {
 
   const formatTime = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 
+  // Keep refs synced for async callbacks
+  useEffect(() => {
+    answerModeRef.current = answerMode;
+  }, [answerMode]);
+
+  useEffect(() => {
+    if (interviewStage === "interview" && answerMode === "speech" && !isEvaluated && transcript) {
+      setCurrentAnswer(transcript);
+      setHasSpoken(true);
+    }
+  }, [transcript, interviewStage, answerMode, isEvaluated]);
+
   // AI state transition logic
   useEffect(() => {
     if (isCheckingAnswer) {
       setAiState("thinking");
       const t = setTimeout(() => setAiState("evaluating"), 1200);
       return () => clearTimeout(t);
-    } else if (!isEvaluated && !introPhase) {
+    } else if (!isEvaluated && !introPhase && !isAvatarSpeaking) {
       setAiState("listening");
     }
-  }, [isCheckingAnswer, isEvaluated, introPhase]);
+  }, [isCheckingAnswer, isEvaluated, introPhase, isAvatarSpeaking]);
 
   // Mark hasSpoken as soon as any speech is detected
   useEffect(() => {
@@ -595,9 +774,11 @@ const VideoInterview = () => {
       lastCheckedRef.current.questionIndex === currentQuestionIndex &&
       lastCheckedRef.current.answer === answer
     ) {
+      setIsEvaluated(true);
       return;
     }
 
+    stopAvatarSpeech();
     setIsCheckingAnswer(true);
     try {
       const token = localStorage.getItem("token");
@@ -614,7 +795,7 @@ const VideoInterview = () => {
           focusArea: interviewDetails.focusArea,
           track: interviewDetails.track,
           mbaSpecialization: interviewDetails.mbaSpecialization,
-      persona,
+          persona,
           question,
           answer,
         }),
@@ -628,6 +809,17 @@ const VideoInterview = () => {
       const data = await response.json();
       setAnswerCheck(data);
       lastCheckedRef.current = { questionIndex: currentQuestionIndex, answer };
+      setIsEvaluated(true);
+
+      const firstSentence = String(data?.feedback || "")
+        .split(/(?<=[.!?])\s+/)[0]
+        ?.slice(0, 180);
+      const reaction =
+        firstSentence ||
+        (data?.verdict
+          ? `Thank you. That was a ${data.verdict} response. Click next when you are ready.`
+          : "Thank you for that response. Let's continue when you are ready.");
+      speakAvatarText(reaction);
     } catch (err) {
       console.error("Answer check failed:", err);
       setAnswerCheck({
@@ -635,17 +827,23 @@ const VideoInterview = () => {
         feedback: "Failed to check answer. Please try again.",
         warning: err?.message,
       });
-      setIsCheckingAnswer(false);
       setIsEvaluated(true);
-      setAiState("asking"); // Fakes AI giving feedback
+      setAiState("listening");
+    } finally {
+      setIsCheckingAnswer(false);
     }
   };
 
   const submitAnswer = async () => {
-    const answer = String(currentAnswer || "").trim();
-    if (!answer) {
+    const resolvedAnswer =
+      String(currentAnswer || "").trim() ||
+      (answerMode === "speech" ? String(transcript || "").trim() : "");
+    if (!resolvedAnswer) {
       alert("Please provide an answer.");
       return;
+    }
+    if (!currentAnswer && resolvedAnswer) {
+      setCurrentAnswer(resolvedAnswer);
     }
     await checkCurrentAnswer();
   };
@@ -653,13 +851,19 @@ const VideoInterview = () => {
   const handleNextQuestion = () => {
     if (introPhase) {
       setIntroPhase(false);
-      setAiState("asking");
-      setTimeout(() => setAiState("listening"), 3000);
+      const firstQuestion = getQuestionText(questions[0]);
+      const profileName = INTERVIEWER_PROFILES[persona]?.name || "your interviewer";
+      const greeting = firstQuestion
+        ? `Hello! I'm ${profileName}. Let's begin with your first question. ${firstQuestion}`
+        : `Hello! I'm ${profileName}. Let's get started.`;
+      speakAvatarText(greeting);
       return;
     }
 
-    const answer = String(currentAnswer || "").trim();
-    
+    const answer =
+      String(currentAnswer || "").trim() ||
+      (answerMode === "speech" ? String(transcript || "").trim() : "");
+
     // Save answer check to state
     setAnswerChecks(prev => {
       const updated = [...prev];
@@ -675,28 +879,36 @@ const VideoInterview = () => {
     lastCheckedRef.current = { questionIndex: -1, answer: "" };
     setHasSpoken(false);
     setIsEvaluated(false);
+    resetTranscript();
 
     if (currentQuestionIndex < questions.length - 1) {
-      setCurrentQuestionIndex((prev) => prev + 1);
-      setAiState("asking");
-      setTimeout(() => setAiState("listening"), 3000);
+      const nextIdx = currentQuestionIndex + 1;
+      setCurrentQuestionIndex(nextIdx);
+      const nextQText = getQuestionText(questions[nextIdx]);
+      if (nextQText) {
+        speakAvatarText(nextQText);
+      }
     } else {
+      stopAvatarSpeech();
       submitFinalAnswer();
     }
   };
 
   useEffect(() => {
-    if (introPhase) {
-      if (introCountdown > 0) {
-        const timer = setTimeout(() => setIntroCountdown(p => p - 1), 1000);
-        return () => clearTimeout(timer);
-      } else {
-        handleNextQuestion();
-      }
+    if (interviewStage !== "interview" || !introPhase) return;
+    if (introCountdown > 0) {
+      const timer = setTimeout(() => setIntroCountdown((p) => p - 1), 1000);
+      return () => clearTimeout(timer);
     }
-  }, [introPhase, introCountdown]);
+    const timer = setTimeout(() => {
+      handleNextQuestion();
+    }, 150);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [interviewStage, introPhase, introCountdown]);
 
   const generateFeedback = async (finalAnswers = answers, finalAnswerChecks = answerChecks) => {
+    stopAvatarSpeech();
     setIsLoading(true);
     try {
       const token = localStorage.getItem("token");
@@ -1011,7 +1223,7 @@ const VideoInterview = () => {
                         <p className="text-xs text-foreground/60">{INTERVIEWER_PROFILES[persona].role}</p>
                         <div className="mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-[9px] uppercase font-bold tracking-wider text-white/50">
                           <div className={`w-1.5 h-1.5 rounded-full ${INTERVIEWER_PROFILES[persona].dot}`} />
-                          Ready to begin
+                          3D Interactive Ready
                         </div>
                       </div>
                     </div>
@@ -1032,6 +1244,25 @@ const VideoInterview = () => {
                           <span className="text-xs text-white/80 font-bold capitalize max-w-[150px] truncate text-right">{value}</span>
                         </div>
                       ))}
+                      <div className="flex justify-between items-center pt-0.5">
+                        <span className="text-xs text-white/40 font-medium">Resume Mode</span>
+                        {hasResume ? (
+                          <button
+                            type="button"
+                            onClick={() => setUseResumeQuestions((prev) => !prev)}
+                            aria-pressed={useResumeQuestions}
+                            className={`px-2.5 py-0.5 rounded-md border text-[10px] font-black uppercase tracking-wider transition-colors ${
+                              useResumeQuestions
+                                ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                                : "bg-white/5 border-white/15 text-white/60 hover:text-white"
+                            }`}
+                          >
+                            {useResumeQuestions ? "CV Linked · On" : "Standard"}
+                          </button>
+                        ) : (
+                          <span className="text-xs text-white/80 font-bold">Standard</span>
+                        )}
+                      </div>
                     </div>
 
                     {/* Readiness Checklist */}
@@ -1081,6 +1312,12 @@ const VideoInterview = () => {
                     >
                       {isLoading ? "Preparing Room..." : "Enter Interview Chamber →"}
                     </button>
+                    <button 
+                      onClick={() => { stopStream(); navigate("/dashboard"); }}
+                      className="w-full mt-3 py-2 text-xs font-bold uppercase tracking-wider text-white/30 hover:text-white/60 transition-colors flex items-center justify-center gap-1.5"
+                    >
+                      <span className="material-symbols-outlined text-sm">arrow_back</span> Return to Dashboard
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1125,62 +1362,130 @@ const VideoInterview = () => {
                 </AnimatePresence>
                 
                 {/* Top Row: Videos */}
-                <div className="flex flex-col md:flex-row gap-4 h-[35%] min-h-[220px] flex-shrink-0">
-                   {/* AI Interviewer Container (60%) */}
-                   <div className="w-full lg:w-3/5 relative rounded-2xl border border-white/10 bg-black/40 overflow-hidden flex flex-col p-4">
-                      {/* Name & Title */}
-                      <div className="flex items-start justify-between z-10 relative mb-4">
-                        <div className="flex items-center gap-4">
-                          <div className="relative">
-                            {aiState !== "listening" && (
-                              <div className={`absolute -inset-2 rounded-full border border-violet-500/50 animate-[ping_2s_cubic-bezier(0,0,0.2,1)_infinite]`} />
-                            )}
-                            <img src={INTERVIEWER_PROFILES[persona].avatar} className={`relative z-10 w-16 h-16 rounded-full border-2 ${INTERVIEWER_PROFILES[persona].color} object-cover shadow-xl ${aiState !== 'listening' ? 'shadow-violet-500/30' : ''}`} alt="AI Interviewer" />
-                          </div>
+                <div className="flex flex-col md:flex-row gap-4 h-[38%] min-h-[250px] max-h-[340px] flex-shrink-0">
+                   {/* AI Interviewer 3D Live Video Container (60%) */}
+                   <div className="w-full lg:w-3/5 relative rounded-2xl border border-white/10 bg-[#07070c] overflow-hidden flex flex-col justify-between">
+                      {/* Full-bleed Studio Backdrop + 3D Avatar Viewport */}
+                      <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center_top,_rgba(124,58,237,0.18),_rgba(7,7,12,0.95)_70%)]">
+                        <AvatarInterviewer3D
+                          persona={persona}
+                          aiState={aiState}
+                          isSpeaking={isAvatarSpeaking}
+                          speechTimelineRef={speechTimelineRef}
+                          fallbackImage={INTERVIEWER_PROFILES[persona].avatar}
+                          name={INTERVIEWER_PROFILES[persona].name}
+                          isMotionPaused={isAvatarMotionPaused}
+                        />
+                      </div>
+
+                      {/* Ambient Speaking Glow */}
+                      <div className="absolute inset-0 pointer-events-none opacity-25">
+                        <div className={`absolute -bottom-10 left-1/2 -translate-x-1/2 w-[320px] h-[140px] blur-[80px] rounded-full transition-colors duration-700 ${isAvatarSpeaking || aiState === 'asking' ? 'bg-violet-500' : aiState === 'thinking' || aiState === 'evaluating' ? 'bg-amber-500' : 'bg-emerald-500'}`} />
+                      </div>
+
+                      {/* Top HUD Overlay: Identity + Controls */}
+                      <div className="flex items-start justify-between z-20 relative p-3.5 pointer-events-none">
+                        <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-black/60 border border-white/10 backdrop-blur-md">
+                          <div className={`w-2 h-2 rounded-full ${INTERVIEWER_PROFILES[persona].dot} ${isAvatarSpeaking ? "animate-ping" : ""}`} />
                           <div>
-                            <h2 className="text-xl font-bold text-white tracking-tight">{INTERVIEWER_PROFILES[persona].name}</h2>
-                            <p className="text-sm font-medium text-white/60">{INTERVIEWER_PROFILES[persona].role}</p>
+                            <div className="flex items-center gap-2">
+                              <h2 className="text-sm font-bold text-white leading-none">{INTERVIEWER_PROFILES[persona].name}</h2>
+                              <span className="text-[9px] font-black uppercase tracking-widest px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 border border-violet-500/30">
+                                3D LIVE
+                              </span>
+                            </div>
+                            <p className="text-[11px] font-medium text-white/55 mt-0.5">{INTERVIEWER_PROFILES[persona].role}</p>
                           </div>
                         </div>
-                        
-                        {/* Status Badge */}
-                        <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/50 border border-white/10 backdrop-blur-md">
-                          {aiState === "listening" && <><span className="text-emerald-400">🎧</span><span className="text-xs font-bold text-white/90">Listening...</span></>}
-                          {aiState === "thinking" && <><span className="text-amber-400">🧠</span><span className="text-xs font-bold text-white/90">Evaluating</span></>}
-                          {aiState === "evaluating" && <><span className="text-violet-400 animate-pulse">🧠</span><span className="text-xs font-bold text-white/90">Thinking...</span></>}
-                          {aiState === "asking" && <><span className="text-blue-400">🎤</span><span className="text-xs font-bold text-white/90">Speaking...</span></>}
+
+                        <div className="flex items-center gap-2 pointer-events-auto">
+                          {/* Status Badge */}
+                          <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-black/65 border border-white/10 backdrop-blur-md">
+                            {(isAvatarSpeaking || aiState === "asking") && (
+                              <><span aria-hidden="true" className="text-violet-400 text-xs">🎤</span><span className="text-[11px] font-bold text-white/90">Speaking</span></>
+                            )}
+                            {!isAvatarSpeaking && aiState === "listening" && (
+                              <><span aria-hidden="true" className="text-emerald-400 text-xs">🎧</span><span className="text-[11px] font-bold text-white/90">Listening</span></>
+                            )}
+                            {!isAvatarSpeaking && aiState === "thinking" && (
+                              <><span aria-hidden="true" className="text-amber-400 text-xs">🧠</span><span className="text-[11px] font-bold text-white/90">Evaluating</span></>
+                            )}
+                            {!isAvatarSpeaking && aiState === "evaluating" && (
+                              <><span aria-hidden="true" className="text-violet-400 text-xs animate-pulse">🧠</span><span className="text-[11px] font-bold text-white/90">Thinking</span></>
+                            )}
+                          </div>
+
+                          {/* Replay Question Audio */}
+                          {!introPhase && (
+                            <button
+                              type="button"
+                              onClick={() => speakAvatarText(getQuestionText(questions[currentQuestionIndex]))}
+                              aria-label="Repeat current question aloud"
+                              className="min-w-[32px] min-h-[32px] px-2.5 rounded-full bg-black/65 hover:bg-white/15 border border-white/15 backdrop-blur-md text-white/80 hover:text-white transition-colors flex items-center justify-center focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2"
+                            >
+                              <span aria-hidden="true" className="material-symbols-outlined text-[16px]">replay</span>
+                            </button>
+                          )}
+
+                          {/* Mute / Unmute Interviewer Voice */}
+                          <button
+                            type="button"
+                            onClick={toggleAvatarMute}
+                            aria-pressed={isAvatarMuted}
+                            aria-label={isAvatarMuted ? "Unmute interviewer voice" : "Mute interviewer voice"}
+                            className={`min-w-[32px] min-h-[32px] px-2.5 rounded-full border backdrop-blur-md transition-colors flex items-center justify-center focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2 ${
+                              isAvatarMuted
+                                ? "bg-red-500/20 border-red-500/40 text-red-300"
+                                : "bg-black/65 hover:bg-white/15 border-white/15 text-white/80 hover:text-white"
+                            }`}
+                          >
+                            <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                              {isAvatarMuted ? "volume_off" : "volume_up"}
+                            </span>
+                          </button>
+
+                          {/* Pause / Resume 3D Motion (WCAG 2.2.2) */}
+                          <button
+                            type="button"
+                            onClick={() => setIsAvatarMotionPaused((prev) => !prev)}
+                            aria-label={isAvatarMotionPaused ? "Resume avatar motion" : "Pause avatar motion"}
+                            className="min-w-[32px] min-h-[32px] px-2.5 rounded-full bg-black/65 hover:bg-white/15 border border-white/15 backdrop-blur-md text-white/80 hover:text-white transition-colors flex items-center justify-center focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2"
+                          >
+                            <span aria-hidden="true" className="material-symbols-outlined text-[16px]">
+                              {isAvatarMotionPaused ? "play_arrow" : "pause"}
+                            </span>
+                          </button>
                         </div>
                       </div>
 
-                      {/* Question / Speech Text */}
-                      <div className="flex-1 flex flex-col justify-center items-center z-10 relative px-4">
-                         {!introPhase && (
-                            <p className="text-xl md:text-2xl font-medium text-white/90 text-center leading-relaxed">
-                              "{getQuestionText(questions[currentQuestionIndex])}"
+                      {/* Bottom HUD Overlay: Live Captions + Compact Voice Spectrum */}
+                      <div className="z-20 relative px-3.5 pb-3 pt-6 bg-gradient-to-t from-black/85 via-black/45 to-transparent flex items-end justify-between gap-3 pointer-events-none">
+                        <div aria-live="polite" className="flex-1 min-w-0">
+                          {!introPhase && (
+                            <p className="text-xs md:text-sm font-medium text-white/90 line-clamp-2 leading-snug drop-shadow">
+                              {activeCaption || `"${getQuestionText(questions[currentQuestionIndex])}"`}
                             </p>
-                         )}
-                      </div>
-
-                      {/* Audio Waveform */}
-                      <div className="absolute bottom-6 left-0 right-0 flex items-end justify-center gap-1.5 h-12 z-10">
-                         {[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15].map(i => (
-                            <div key={i} 
-                                 className={`w-2 rounded-full ${INTERVIEWER_PROFILES[persona].dot} transition-all duration-200 ${aiState === 'asking' || (introPhase && aiState !== 'listening') ? 'animate-pulse opacity-100' : 'opacity-30'}`} 
-                                 style={{ 
-                                    height: (aiState === 'asking' || (introPhase && aiState !== 'listening')) ? `${30 + (Math.sin(i)*30 + 40)}%` : '15%', 
-                                    animationDelay: `${i * 50}ms` 
-                                 }} />
-                         ))}
-                      </div>
-                      
-                      {/* Ambient Background Glow */}
-                      <div className="absolute inset-0 pointer-events-none opacity-20">
-                        <div className={`absolute -bottom-10 left-1/2 -translate-x-1/2 w-[300px] h-[150px] blur-[80px] rounded-full transition-colors duration-1000 ${aiState === 'asking' ? 'bg-blue-500' : aiState === 'thinking' || aiState === 'evaluating' ? 'bg-amber-500' : 'bg-emerald-500'}`} />
+                          )}
+                        </div>
+                        <div className="flex items-end gap-1 h-5 flex-shrink-0" aria-hidden="true">
+                          {[1, 2, 3, 4, 5, 6].map((i) => (
+                            <div
+                              key={i}
+                              className={`w-1 rounded-full ${INTERVIEWER_PROFILES[persona].dot} transition-all duration-150 ${
+                                isAvatarSpeaking && !isAvatarMotionPaused ? "animate-pulse opacity-100" : "opacity-30"
+                              }`}
+                              style={{
+                                height: isAvatarSpeaking ? `${35 + ((i * 23) % 65)}%` : "22%",
+                                animationDelay: `${i * 75}ms`,
+                              }}
+                            />
+                          ))}
+                        </div>
                       </div>
                    </div>
 
                    {/* User Camera Container (40%) */}
-                   <div className="w-full lg:w-2/5 relative rounded-2xl border border-white/10 bg-black overflow-hidden min-h-[280px]">
+                   <div className="w-full lg:w-2/5 relative rounded-2xl border border-white/10 bg-black overflow-hidden min-h-[220px]">
                       <video ref={setVideoElementRef} playsInline muted className="w-full h-full object-cover" />
                       <div className="absolute top-4 right-4 px-2 py-1 bg-black/50 backdrop-blur-md rounded border border-white/10 text-[10px] font-bold text-white tracking-widest uppercase">YOU</div>
                       <div className="absolute bottom-4 left-4 flex flex-col gap-2">
@@ -1260,12 +1565,24 @@ const VideoInterview = () => {
                         />
                       )}
 
-                      <div className="mt-4 flex flex-col sm:flex-row gap-4 items-end flex-shrink-0">
-                        
-                        <div className="flex-1" /> {/* Spacer */}
+                      <div className="mt-4 flex flex-col sm:flex-row gap-4 items-center justify-between flex-shrink-0">
+                        {isEvaluated && answerCheck ? (
+                          <div className="flex-1 min-w-0 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-white/5 border border-white/10">
+                            {answerCheck.verdict && (
+                              <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase tracking-wider shrink-0 ${verdictStyles(answerCheck.verdict)}`}>
+                                {answerCheck.verdict}
+                              </span>
+                            )}
+                            <p className="text-xs text-white/80 line-clamp-2">
+                              {answerCheck.feedback || "Answer recorded."}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="flex-1" />
+                        )}
 
                         {!isEvaluated ? (
-                           <button onClick={submitAnswer} disabled={isLoading || isCheckingAnswer || (!hasSpoken && !String(currentAnswer || "").trim())}
+                           <button onClick={submitAnswer} disabled={isLoading || isCheckingAnswer || (!hasSpoken && !String(currentAnswer || transcript || "").trim())}
                               className="w-full sm:w-auto shrink-0 shine-hover px-8 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-purple-600 text-white font-extrabold text-lg shadow-xl shadow-purple-600/20 hover:scale-[1.02] active:scale-[0.98] transition-all disabled:opacity-50"
                            >
                              {isLoading || isCheckingAnswer ? "Evaluating..." : "Submit Answer →"}
@@ -1473,11 +1790,11 @@ const VideoInterview = () => {
                   <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
                   Performance Overview
                 </h3>
-                <pre className="whitespace-pre-wrap font-sans text-foreground/80 leading-relaxed text-sm">{feedback}</pre>
+                <StructuredFeedback feedback={feedback} />
               </div>
 
               <div className="flex flex-col sm:flex-row gap-4 justify-center">
-                <button onClick={() => navigate("/")}
+                <button onClick={() => navigate("/dashboard")}
                   className="shine-hover px-8 py-4 rounded-2xl bg-primary text-primary-foreground font-bold shadow-lg shadow-primary/20 hover:scale-[1.05] active:scale-[0.98] transition-all"
                 >Back to Dashboard</button>
                 {savedSessionId && (
@@ -1516,7 +1833,7 @@ const VideoInterview = () => {
                 <h3 className="text-2xl font-bold text-white mb-2">Leave Interview?</h3>
                 <p className="text-white/60 text-sm mb-8">Are you sure you want to exit? Your progress will be lost and this session will not be saved.</p>
                 <div className="flex flex-col w-full gap-3">
-                  <button onClick={() => { setShowExitConfirm(false); stopPreview(); stopListening(); stopAnalysis(); window.location.href = "/dashboard"; }}
+                  <button onClick={() => { setShowExitConfirm(false); stopAvatarSpeech(); stopStream(); stopListening(); stopAnalysis(); navigate("/dashboard"); }}
                     className="w-full py-3.5 rounded-xl bg-red-500 text-white font-bold text-sm hover:bg-red-600 transition-colors"
                   >
                     Yes, Leave Interview

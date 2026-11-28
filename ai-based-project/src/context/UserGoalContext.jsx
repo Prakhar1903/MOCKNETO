@@ -1,5 +1,13 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import API from '../api.jsx';
+import {
+  DEFAULT_GOAL,
+  normalizeGoalPayload,
+  upsertActiveGoal,
+  appendNewGoal,
+  activateSavedGoal,
+  removeSavedGoal,
+} from '../utils/goalUtils.js';
 
 // ─── Storage helpers ──────────────────────────────────────────────────────────
 
@@ -29,22 +37,6 @@ const safeWrite = (key, value) => {
 
 // ─── Default values ───────────────────────────────────────────────────────────
 
-const DEFAULT_GOAL = {
-  goalType: null,          // 'job' | 'promotion' | 'switch' | 'exploring'
-  targetRole: '',
-  experienceLevel: '',     // 'Entry' | 'Mid' | 'Senior' | 'Lead'
-  companies: [],           // string[]
-  interviewDate: '',
-  currentRole: '',
-  yearsOfExperience: 0,
-  strongestArea: '',
-  weakestArea: '',
-  schedule: '',            // 'Light' | 'Regular' | 'Intensive'
-  sessionLength: '',       // '15' | '30' | '45'
-  notifications: true,
-  onboardingComplete: false,
-};
-
 const DEFAULT_FILTERS = {
   search: '',
   category: 'All',       // 'All' | 'DSA' | 'System Design' | 'Behavioral' | 'Strategy' | 'HR'
@@ -64,10 +56,31 @@ export const UserGoalProvider = ({ children }) => {
     () => safeRead(LS_KEYS.MODE, 'guided')
   );
 
-  // Goal data
+  // Goal data (normalized multi-goal shape keeping active goal at top-level)
   const [goal, setGoalState] = useState(
-    () => ({ ...DEFAULT_GOAL, ...safeRead(LS_KEYS.GOAL, {}) })
+    () => normalizeGoalPayload(safeRead(LS_KEYS.GOAL, DEFAULT_GOAL))
   );
+
+  const persistGoalState = useCallback(async (nextNormalized) => {
+    safeWrite(LS_KEYS.GOAL, nextNormalized);
+    setGoalState(nextNormalized);
+
+    const storedUser = safeRead('user', null);
+    if (storedUser) {
+      safeWrite('user', {
+        ...storedUser,
+        settings: { ...(storedUser.settings || {}), goal: nextNormalized },
+      });
+    }
+
+    try {
+      await API.put('/me', {
+        settings: { goal: nextNormalized },
+      });
+    } catch {
+      // localStorage fallback preserved
+    }
+  }, []);
 
   // Explore filters
   const [exploreFilters, setExploreFiltersState] = useState(
@@ -90,10 +103,20 @@ export const UserGoalProvider = ({ children }) => {
     API.get('/me')
       .then(res => {
         const serverGoal = res.data?.user?.settings?.goal;
-        if (serverGoal) {
-          const merged = { ...DEFAULT_GOAL, ...safeRead(LS_KEYS.GOAL, {}), ...serverGoal };
+        if (serverGoal && typeof serverGoal === 'object') {
+          const merged = normalizeGoalPayload({
+            ...safeRead(LS_KEYS.GOAL, DEFAULT_GOAL),
+            ...serverGoal,
+          });
           setGoalState(merged);
           safeWrite(LS_KEYS.GOAL, merged);
+          const storedUser = safeRead('user', null);
+          if (storedUser) {
+            safeWrite('user', {
+              ...storedUser,
+              settings: { ...(storedUser.settings || {}), goal: merged },
+            });
+          }
         }
       })
       .catch(() => {
@@ -128,20 +151,28 @@ export const UserGoalProvider = ({ children }) => {
   }, []);
 
   const setGoal = useCallback(async (patch) => {
-    setGoalState(prev => {
-      const updated = { ...prev, ...patch };
-      safeWrite(LS_KEYS.GOAL, updated);
-      return updated;
-    });
-    // Sync to backend — fire and forget, don't block UI
-    try {
-      await API.put('/me', {
-        settings: { goal: { ...safeRead(LS_KEYS.GOAL, {}), ...patch } }
-      });
-    } catch {
-      // localStorage is source of truth; API failure is non-blocking
-    }
-  }, []);
+    const current = safeRead(LS_KEYS.GOAL, DEFAULT_GOAL);
+    const next = upsertActiveGoal(current, patch);
+    await persistGoalState(next);
+  }, [persistGoalState]);
+
+  const addGoal = useCallback(async (newGoalPatch) => {
+    const current = safeRead(LS_KEYS.GOAL, DEFAULT_GOAL);
+    const next = appendNewGoal(current, newGoalPatch);
+    await persistGoalState(next);
+  }, [persistGoalState]);
+
+  const switchGoal = useCallback(async (goalId) => {
+    const current = safeRead(LS_KEYS.GOAL, DEFAULT_GOAL);
+    const next = activateSavedGoal(current, goalId);
+    await persistGoalState(next);
+  }, [persistGoalState]);
+
+  const deleteGoal = useCallback(async (goalId) => {
+    const current = safeRead(LS_KEYS.GOAL, DEFAULT_GOAL);
+    const next = removeSavedGoal(current, goalId);
+    await persistGoalState(next);
+  }, [persistGoalState]);
 
   const setExploreFilters = useCallback((patch) => {
     setExploreFiltersState(prev => {
@@ -178,18 +209,25 @@ export const UserGoalProvider = ({ children }) => {
 
   const clearOnboarding = useCallback(() => {
     // Used by "Re-run Full Onboarding" in Settings
-    const cleaned = { ...safeRead(LS_KEYS.GOAL, {}), onboardingComplete: false };
-    safeWrite(LS_KEYS.GOAL, cleaned);
-    setGoalState(cleaned);
-  }, []);
+    const cleaned = normalizeGoalPayload({
+      ...safeRead(LS_KEYS.GOAL, DEFAULT_GOAL),
+      onboardingComplete: false,
+    });
+    void persistGoalState(cleaned);
+  }, [persistGoalState]);
 
   const value = {
     // Mode
     dashboardMode,
     setDashboardMode,
-    // Goal
+    // Multi-Goal State & Actions
     goal,
+    savedGoals: goal.savedGoals || [],
+    activeGoalId: goal.activeGoalId || null,
     setGoal,
+    addGoal,
+    switchGoal,
+    deleteGoal,
     // Explore filters
     exploreFilters,
     setExploreFilters,
